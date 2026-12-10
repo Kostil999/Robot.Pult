@@ -1,0 +1,799 @@
+// The iPendant as a state machine: a key press changes the screen, the menus, the cursor and the number entry.
+// The UI only draws what view() returns and sends keys. Pure TS.
+
+import { alarmDef } from './alarms'
+import type { Controller, Override } from './controller'
+import { type IoKind, type Instr, type Program, type Term, isMotion, newProgram, nextPointNumber, programText, validProgramName } from './tp'
+
+export type JogKey = 'J1+' | 'J1-' | 'J2+' | 'J2-' | 'J3+' | 'J3-' | 'J4+' | 'J4-' | 'J5+' | 'J5-' | 'J6+' | 'J6-'
+export type Key =
+  | 'F1' | 'F2' | 'F3' | 'F4' | 'F5'
+  | 'PREV' | 'NEXT' | 'SHIFT' | 'MENU' | 'SELECT' | 'EDIT' | 'DATA' | 'FCTN' | 'DISP'
+  | 'STEP' | 'HOLD' | 'FWD' | 'BWD' | 'RESET' | 'ENTER' | 'ITEM' | 'BACKSPACE'
+  | 'UP' | 'DOWN' | 'LEFT' | 'RIGHT' | 'COORD' | 'OVR+' | 'OVR-' | 'POSN' | 'IO'
+  | JogKey
+  | '0' | '1' | '2' | '3' | '4' | '5' | '6' | '7' | '8' | '9' | '.' | '-' | ','
+
+export const JOG_KEYS: JogKey[] = ['J1+', 'J1-', 'J2+', 'J2-', 'J3+', 'J3-', 'J4+', 'J4-', 'J5+', 'J5-', 'J6+', 'J6-']
+
+export type Screen =
+  | 'HINTS' | 'SELECT' | 'EDIT' | 'DATA' | 'PR_DETAIL' | 'POSITION' | 'ALARM' | 'IO'
+  | 'FRAMES' | 'FRAME_DETAIL' | 'MASTER' | 'USER'
+
+export interface Row {
+  text: string
+  /** cursor on this row */
+  cur?: boolean
+  /** the program is executing this line */
+  run?: boolean
+  /** dim text (headers, [End]) */
+  dim?: boolean
+}
+
+export interface Popup { title: string; items: string[]; cursor: number }
+
+export interface PendantView {
+  /** status lamps at the top of the iPendant */
+  lamps: { busy: boolean; step: boolean; hold: boolean; fault: boolean; run: boolean; io: boolean; prod: boolean; tcyc: boolean }
+  /** top line: program, line, mode, state, coord, override */
+  status: { prog: string; line: string; mode: string; state: string; coord: string; override: string }
+  /** latest alarm line (red), or empty */
+  alarm: string
+  title: string
+  titleRight: string
+  rows: Row[]
+  /** input / message line above the function keys */
+  prompt: string
+  fkeys: [string, string, string, string, string]
+  popup?: Popup
+  /** Russian explanation of an alarm, shown by the trainer next to the pendant */
+  help?: { code: string; text: string; what: string; todo: string }
+}
+
+type PopupKind = 'MENU' | 'FCTN' | 'TYPE' | 'FRAMESEL' | 'DEFMOTION' | 'CONFIRM'
+
+interface PopupState extends Popup {
+  kind: PopupKind
+  page?: number
+  onPick: (i: number) => void
+}
+
+interface Input {
+  label: string
+  buf: string
+  /** numbers or text */
+  text?: boolean
+  apply: (s: string) => void
+}
+
+const MENU_P1 = ['1 UTILITIES', '2 TEST CYCLE', '3 MANUAL FCTNS', '4 ALARM', '5 I/O', '6 SETUP', '7 FILE', '8', '9 USER', '0 -- NEXT --']
+const MENU_P2 = ['1 SELECT', '2 EDIT', '3 DATA', '4 STATUS', '5 POSITION', '6 SYSTEM', '7', '8', '9', '0 -- NEXT --']
+const FCTN_ITEMS = ['1 ABORT (ALL)', '2 Disable FWD/BWD', '3 CHANGE GROUP', '4 RELEASE WAIT', '5 QUICK/FULL MENUS', '6 SAVE', '7 PRINT SCREEN', '8 CYCLE POWER']
+
+/** Default motion lines like on the real pendant (F1 POINT without SHIFT) */
+export const DEFAULT_MOTIONS: { m: 'J' | 'L'; speed: number; unit: '%' | 'mm/sec'; term: Term }[] = [
+  { m: 'J', speed: 100, unit: '%', term: { k: 'FINE' } },
+  { m: 'J', speed: 100, unit: '%', term: { k: 'CNT', v: 100 } },
+  { m: 'L', speed: 100, unit: 'mm/sec', term: { k: 'FINE' } },
+  { m: 'L', speed: 100, unit: 'mm/sec', term: { k: 'CNT', v: 100 } }
+]
+
+const ovrText = (o: Override) => (typeof o === 'number' ? `${o}%` : o)
+const f3 = (v: number) => v.toFixed(3).padStart(10)
+
+export class Pendant {
+  c: Controller
+  screen: Screen = 'HINTS'
+  private history: Screen[] = []
+  private popup: PopupState | null = null
+  private input: Input | null = null
+  private confirm: { text: string; yes: () => void } | null = null
+  message = ''
+  /** cursor row per screen */
+  cursor: Record<string, number> = {}
+  fpage = 0
+  posView: 'JOINT' | 'USER' | 'WORLD' = 'JOINT'
+  dataType: 'R' | 'PR' = 'R'
+  ioType: IoKind = 'DI'
+  alarmView: 'ACTIVE' | 'HIST' = 'ACTIVE'
+  frameType: 'TOOL' | 'USER' = 'TOOL'
+  /** register or frame number open in a detail screen */
+  detail = 1
+  /** default motion for SHIFT+POINT */
+  defMotion = 0
+  /** Disable FWD/BWD from FCTN */
+  fwdDisabled = false
+  /** DISP: two windows (the UI decides how) */
+  split = false
+  helpOpen = false
+  /** keys currently held (for jog keys and SHIFT) */
+  private held = new Set<Key>()
+
+  constructor(c: Controller) {
+    this.c = c
+  }
+
+  // =====================================================================
+  // input
+  // =====================================================================
+
+  get shift() { return this.c.shift }
+
+  /** A key goes down. Jog keys and SHIFT act while held, everything else on press. */
+  press(k: Key) {
+    if (this.held.has(k) && (k === 'SHIFT' || k.startsWith('J'))) return
+    this.held.add(k)
+    if (k === 'SHIFT') { this.c.setShift(true); return }
+    if ((JOG_KEYS as string[]).includes(k)) { this.jog(k as JogKey); return }
+    this.key(k)
+  }
+
+  /** A key comes up. */
+  release(k: Key) {
+    this.held.delete(k)
+    if (k === 'SHIFT') { this.c.setShift(false); return }
+    if ((JOG_KEYS as string[]).includes(k)) {
+      if (![...this.held].some(h => (JOG_KEYS as string[]).includes(h))) this.c.jogStop()
+    }
+  }
+
+  /** press and release, for tests and simple buttons */
+  tap(...keys: Key[]) {
+    for (const k of keys) { this.press(k); this.release(k) }
+  }
+
+  /** text typed on the on-screen keyboard (program names, comments) */
+  typeText(s: string) {
+    if (this.input?.text) this.input.buf = (this.input.buf + s.toUpperCase()).slice(0, 36)
+  }
+
+  private jog(k: JogKey) {
+    const axis = Number(k[1])
+    const dir = k[2] === '+' ? 1 : -1
+    if (!this.c.shift) { this.message = 'Для движения держите SHIFT'; return }
+    const r = this.c.jogStart(axis, dir)
+    if (r === 'TPIF-104') this.message = 'TPIF-104 Teach Pendant is disabled'
+    else if (r === 'FAULT') this.message = 'Сначала RESET'
+    else if (r === 'SRVO-075') this.message = 'SRVO-075 Только JOINT до Mastering'
+    else if (r === null) this.message = ''
+  }
+
+  private key(k: Key) {
+    const c = this.c
+    // keys that always work
+    switch (k) {
+      case 'RESET': c.reset(); this.message = ''; return
+      case 'HOLD': c.hold(); return
+      case 'STEP': c.stepMode = !c.stepMode; return
+      case 'OVR+': c.overrideUp(c.shift); return
+      case 'OVR-': c.overrideDown(c.shift); return
+      case 'FWD': if (c.shift) this.fwd(); return
+      case 'BWD': if (c.shift) this.bwd(); return
+    }
+    if (this.confirm) {
+      if (k === 'F4') { const y = this.confirm.yes; this.confirm = null; y() }
+      else if (k === 'F5' || k === 'PREV') this.confirm = null
+      return
+    }
+    if (this.popup) { this.popupKey(k); return }
+    if (this.input) { this.inputKey(k); return }
+    switch (k) {
+      case 'MENU': this.openMenu(); return
+      case 'FCTN': this.openFctn(); return
+      case 'SELECT': this.go('SELECT'); return
+      case 'EDIT': this.openEdit(); return
+      case 'DATA': this.go(this.dataType === 'PR' && this.screen === 'PR_DETAIL' ? 'PR_DETAIL' : 'DATA'); return
+      case 'POSN': this.go('POSITION'); return
+      case 'IO': this.go('IO'); return
+      case 'DISP': this.split = !this.split; return
+      case 'PREV': this.back(); return
+      case 'NEXT': this.fpage = (this.fpage + 1) % this.fpages().length; return
+      case 'COORD':
+        if (c.shift) this.openFrameSel()
+        else c.nextCoord()
+        return
+      case 'UP': this.moveCursor(-1); return
+      case 'DOWN': this.moveCursor(1); return
+      case 'LEFT': case 'RIGHT': return
+      case 'ITEM': this.startInput('Введите номер:', s => this.setCursor(Number(s) - 1)); return
+      case 'ENTER': this.enter(); return
+      case 'BACKSPACE': return
+    }
+    if (/^[0-9.\-]$/.test(k)) { this.digit(k); return }
+    if (/^F[1-5]$/.test(k)) this.fkey(Number(k[1]) as 1 | 2 | 3 | 4 | 5)
+  }
+
+  // =====================================================================
+  // navigation
+  // =====================================================================
+
+  go(s: Screen) {
+    if (s !== this.screen) {
+      this.history.push(this.screen)
+      if (this.history.length > 20) this.history.shift()
+    }
+    this.screen = s
+    this.fpage = 0
+    this.message = ''
+    this.helpOpen = false
+  }
+  private back() {
+    const s = this.history.pop()
+    if (s) { this.screen = s; this.fpage = 0 }
+  }
+
+  private openEdit() {
+    if (!this.c.selected || !this.c.programs[this.c.selected]) {
+      this.go('SELECT')
+      this.message = 'Программа не выбрана'
+      return
+    }
+    this.go('EDIT')
+  }
+
+  private rowsCount(): number {
+    const c = this.c
+    switch (this.screen) {
+      case 'SELECT': return this.programList().length
+      case 'EDIT': return (this.prog()?.lines.length ?? 0) + 1
+      case 'DATA': return this.dataType === 'R' ? 200 : 100
+      case 'PR_DETAIL': case 'FRAME_DETAIL': return 6
+      case 'ALARM': return Math.max(1, (this.alarmView === 'ACTIVE' ? c.alarms : c.history).length)
+      case 'IO': return 64
+      case 'FRAMES': return this.frameType === 'TOOL' ? 10 : 9
+      case 'MASTER': return 7
+      default: return 1
+    }
+  }
+  private cur(): number { return this.cursor[this.screen] ?? 0 }
+  private setCursor(n: number) {
+    const max = this.rowsCount() - 1
+    this.cursor[this.screen] = Math.max(0, Math.min(max, n))
+    if (this.screen === 'EDIT') this.c.setLine(this.cursor.EDIT)
+  }
+  private moveCursor(d: number) {
+    // SHIFT + arrow jumps a page
+    this.setCursor(this.cur() + d * (this.c.shift ? 8 : 1))
+  }
+
+  prog(): Program | undefined { return this.c.programs[this.c.selected] }
+  programList(): Program[] { return Object.values(this.c.programs).sort((a, b) => a.name.localeCompare(b.name)) }
+
+  // =====================================================================
+  // popups, confirm and number entry
+  // =====================================================================
+
+  private openMenu() {
+    const page = 0
+    this.popup = {
+      kind: 'MENU', title: 'MENU', items: MENU_P1, cursor: 0, page,
+      onPick: i => this.menuPick(this.popup?.page ?? 0, i)
+    }
+  }
+  private menuPick(page: number, i: number) {
+    const item = (page === 0 ? MENU_P1 : MENU_P2)[i]
+    if (item.startsWith('0')) {
+      // next page
+      const p = page === 0 ? 1 : 0
+      this.popup = { kind: 'MENU', title: 'MENU', items: p === 0 ? MENU_P1 : MENU_P2, cursor: 0, page: p, onPick: j => this.menuPick(p, j) }
+      return
+    }
+    this.popup = null
+    const name = item.slice(2)
+    switch (name) {
+      case 'UTILITIES': this.go('HINTS'); return
+      case 'ALARM': this.go('ALARM'); return
+      case 'I/O': this.go('IO'); return
+      case 'SETUP': this.go('FRAMES'); return
+      case 'USER': this.go('USER'); return
+      case 'SELECT': this.go('SELECT'); return
+      case 'EDIT': this.openEdit(); return
+      case 'DATA': this.go('DATA'); return
+      case 'POSITION': this.go('POSITION'); return
+      case 'SYSTEM': this.go('MASTER'); return
+      default: this.message = `${name}: в этом тренажёре пока нет`
+    }
+  }
+
+  private openFctn() {
+    this.popup = {
+      kind: 'FCTN', title: 'FUNCTION', items: FCTN_ITEMS, cursor: 0,
+      onPick: i => {
+        this.popup = null
+        switch (i) {
+          case 0: this.c.abort(); this.message = 'Программа прервана (ABORT)'; break
+          case 1: this.fwdDisabled = !this.fwdDisabled; break
+          case 3: this.c.releaseWait(); break
+          case 7: this.c.abort(); this.c.reset(); this.screen = 'HINTS'; this.history = []; this.message = 'Перезапуск контроллера'; break
+          default: this.message = 'В этом тренажёре пока нет'
+        }
+      }
+    }
+  }
+
+  private openFrameSel() {
+    const c = this.c
+    const items = () => [`Tool   ${c.ut}`, `User   ${c.uf}`]
+    this.popup = {
+      kind: 'FRAMESEL', title: 'Frame select (цифра = номер)', items: items(), cursor: 0,
+      onPick: () => { this.popup = null }
+    }
+  }
+
+  private popupKey(k: Key) {
+    const p = this.popup!
+    if (k === 'PREV' || k === 'MENU' && p.kind === 'MENU' || k === 'FCTN' && p.kind === 'FCTN') { this.popup = null; return }
+    if (k === 'UP') { p.cursor = (p.cursor + p.items.length - 1) % p.items.length; return }
+    if (k === 'DOWN') { p.cursor = (p.cursor + 1) % p.items.length; return }
+    if (k === 'ENTER') { p.onPick(p.cursor); return }
+    if (/^[0-9]$/.test(k)) {
+      const n = Number(k)
+      if (p.kind === 'FRAMESEL') {
+        if (p.cursor === 0 && n <= 10) this.c.ut = n
+        if (p.cursor === 1 && n <= 9) this.c.uf = n
+        p.items = [`Tool   ${this.c.ut}`, `User   ${this.c.uf}`]
+        return
+      }
+      // number keys pick a menu line: 1..9, 0 = 10th
+      const idx = n === 0 ? 9 : n - 1
+      if (idx < p.items.length && p.items[idx].trim() !== String(n)) { p.cursor = idx; p.onPick(idx) }
+    }
+  }
+
+  private startInput(label: string, apply: (s: string) => void, text = false, first = '') {
+    this.input = { label, buf: first, apply, text }
+  }
+
+  private inputKey(k: Key) {
+    const inp = this.input!
+    if (k === 'ENTER') {
+      this.input = null
+      if (inp.buf !== '') inp.apply(inp.buf)
+      return
+    }
+    if (k === 'PREV') { this.input = null; return }
+    if (k === 'BACKSPACE') { inp.buf = inp.buf.slice(0, -1); return }
+    if (/^[0-9.\-]$/.test(k)) inp.buf += k
+  }
+
+  private digit(k: Key) {
+    const c = this.c
+    const row = this.cur()
+    switch (this.screen) {
+      case 'DATA':
+        if (this.dataType === 'R') {
+          this.startInput(`R[${row + 1}] =`, s => { const v = Number(s); if (Number.isFinite(v)) c.R[row + 1] = v }, false, k)
+        }
+        return
+      case 'PR_DETAIL': {
+        this.startInput('Значение:', s => this.setPrElement(row, Number(s)), false, k)
+        return
+      }
+      case 'FRAME_DETAIL': {
+        this.startInput('Значение:', s => this.setFrameElement(row, Number(s)), false, k)
+        return
+      }
+      case 'EDIT':
+        this.startInput('Номер строки:', s => this.setCursor(Number(s) - 1), false, k)
+        return
+    }
+  }
+
+  // =====================================================================
+  // function keys and ENTER per screen
+  // =====================================================================
+
+  private fpages(): string[][] {
+    switch (this.screen) {
+      case 'SELECT': return [['[TYPE]', 'CREATE', 'DELETE', 'MONITOR', '[ATTR]'], ['COPY', 'DETAIL', 'LOAD', 'SAVE AS', 'PRINT']]
+      case 'EDIT': return [['POINT', '', '', '[CHOICE]', 'TOUCHUP'], ['[INST]', '[EDCMD]', '', '', '']]
+      case 'DATA': return this.dataType === 'R'
+        ? [['[TYPE]', '', '', '', '']]
+        : [['[TYPE]', 'MOVE_TO', 'RECORD', 'POSITION', 'CLEAR']]
+      case 'PR_DETAIL': return [['CONFIG', 'DONE', '', '', '[REPRE]']]
+      case 'POSITION': return [['', 'JNT', 'USER', 'WRLD', '']]
+      case 'ALARM': return [['[TYPE]', '', this.alarmView === 'ACTIVE' ? 'HIST' : 'ACTIVE', this.alarmView === 'HIST' ? 'CLEAR' : '', 'HELP']]
+      case 'IO': return [['[TYPE]', 'CONFIG', 'IN/OUT', 'ON', 'OFF']]
+      case 'FRAMES': return [['[TYPE]', 'DETAIL', '[OTHER]', 'CLEAR', 'SETIND']]
+      case 'FRAME_DETAIL': return [['[TYPE]', '[METHOD]', 'FRAME', '', 'DONE']]
+      case 'MASTER': return [['[TYPE]', 'LOAD', 'RES_PCA', '', 'DONE']]
+      default: return [['', '', '', '', '']]
+    }
+  }
+
+  private fkey(n: 1 | 2 | 3 | 4 | 5) {
+    const c = this.c
+    const label = this.fpages()[this.fpage]?.[n - 1] ?? ''
+    const row = this.cur()
+    switch (this.screen) {
+      case 'SELECT': {
+        if (label === 'CREATE') {
+          this.startInput('Program Name:', s => this.createProgram(s), true)
+        } else if (label === 'DELETE') {
+          const p = this.programList()[row]
+          if (!p) return
+          if (c.task.status !== 'ABORTED' && c.selected === p.name) { this.message = 'Программа выполняется, сначала ABORT'; return }
+          this.confirm = { text: `Delete ${p.name}?`, yes: () => { delete c.programs[p.name]; if (c.selected === p.name) c.selected = ''; this.setCursor(row) } }
+        } else if (label) this.message = `${label}: в этом тренажёре пока нет`
+        return
+      }
+      case 'EDIT': {
+        if (label === 'POINT') {
+          if (c.shift) this.recordPoint(this.defMotion)
+          else this.popup = {
+            kind: 'DEFMOTION', title: 'Default motion', cursor: this.defMotion,
+            items: DEFAULT_MOTIONS.map((d, i) => `${i + 1} ${d.m} P[] ${d.speed}${d.unit} ${d.term.k === 'FINE' ? 'FINE' : 'CNT' + d.term.v}`),
+            onPick: i => { this.popup = null; this.defMotion = i; this.recordPoint(i) }
+          }
+        } else if (label === 'TOUCHUP') {
+          if (c.shift) this.touchup()
+          else this.message = 'TOUCHUP: держите SHIFT'
+        } else if (label) this.message = `${label}: будет в редакторе программ (шаг 3)`
+        return
+      }
+      case 'DATA': {
+        if (label === '[TYPE]') {
+          this.popup = {
+            kind: 'TYPE', title: 'TYPE', items: ['1 Registers', '2 Position Reg'], cursor: this.dataType === 'R' ? 0 : 1,
+            onPick: i => { this.popup = null; this.dataType = i === 0 ? 'R' : 'PR'; this.cursor.DATA = 0 }
+          }
+        } else if (label === 'RECORD') {
+          if (!c.shift) { this.message = 'RECORD: держите SHIFT'; return }
+          c.PR[row + 1] = c.currentCart()
+          this.message = `Позиция записана в PR[${row + 1}]`
+        } else if (label === 'POSITION') {
+          this.detail = row + 1
+          if (!c.PR[this.detail]) c.PR[this.detail] = { kind: 'cart', pose: { x: 0, y: 0, z: 0, w: 0, p: 0, r: 0 }, cfg: 'N U T, 0, 0, 0', uf: c.uf, ut: c.ut }
+          this.go('PR_DETAIL')
+        } else if (label === 'CLEAR') {
+          this.confirm = { text: `Clear PR[${row + 1}]?`, yes: () => { c.PR[row + 1] = null } }
+        } else if (label === 'MOVE_TO') this.message = 'MOVE_TO: будет позже'
+        return
+      }
+      case 'PR_DETAIL': {
+        if (label === 'DONE') this.back()
+        else if (label === '[REPRE]') {
+          const pr = c.PR[this.detail]
+          this.popup = {
+            kind: 'TYPE', title: 'REPRE', items: ['1 Cartesian', '2 Joint'], cursor: pr?.kind === 'joint' ? 1 : 0,
+            onPick: i => {
+              this.popup = null
+              c.PR[this.detail] = i === 0
+                ? { kind: 'cart', pose: { x: 0, y: 0, z: 0, w: 0, p: 0, r: 0 }, cfg: 'N U T, 0, 0, 0', uf: c.uf, ut: c.ut }
+                : { kind: 'joint', j: [0, 0, 0, 0, 0, 0], uf: c.uf, ut: c.ut }
+            }
+          }
+        }
+        return
+      }
+      case 'POSITION': {
+        if (label === 'JNT') this.posView = 'JOINT'
+        if (label === 'USER') this.posView = 'USER'
+        if (label === 'WRLD') this.posView = 'WORLD'
+        return
+      }
+      case 'ALARM': {
+        if (label === 'HIST' || label === 'ACTIVE') { this.alarmView = label === 'HIST' ? 'HIST' : 'ACTIVE'; this.cursor.ALARM = 0 }
+        else if (label === 'CLEAR' && c.shift) { c.history = []; this.cursor.ALARM = 0 }
+        else if (label === 'CLEAR') this.message = 'CLEAR: держите SHIFT'
+        else if (label === 'HELP') this.helpOpen = !this.helpOpen
+        return
+      }
+      case 'IO': {
+        if (label === '[TYPE]') {
+          this.popup = {
+            kind: 'TYPE', title: 'TYPE', items: ['1 Digital', '2 Robot', '3 UOP'], cursor: 0,
+            onPick: i => {
+              this.popup = null
+              const isOut = this.ioType.endsWith('O')
+              this.ioType = ([['DI', 'DO'], ['RI', 'RO'], ['UI', 'UO']] as IoKind[][])[i][isOut ? 1 : 0]
+              this.cursor.IO = 0
+            }
+          }
+        } else if (label === 'IN/OUT') {
+          const t = this.ioType
+          this.ioType = (t[0] + (t[1] === 'I' ? 'O' : 'I')) as IoKind
+          this.cursor.IO = 0
+        } else if (label === 'ON' || label === 'OFF') {
+          if (this.ioType !== 'DO' && this.ioType !== 'RO') { this.message = 'Входы меняет только оборудование'; return }
+          c[this.ioType][row + 1] = label === 'ON'
+        }
+        return
+      }
+      case 'FRAMES': {
+        if (label === '[TYPE]' || label === '[OTHER]') {
+          this.frameType = this.frameType === 'TOOL' ? 'USER' : 'TOOL'
+          this.cursor.FRAMES = 0
+        } else if (label === 'DETAIL') {
+          this.detail = row + 1
+          this.go('FRAME_DETAIL')
+        } else if (label === 'CLEAR') {
+          const n = row + 1
+          this.confirm = { text: `Clear ${this.frameType === 'TOOL' ? 'Tool' : 'User'} Frame ${n}?`, yes: () => {
+            const arr = this.frameType === 'TOOL' ? c.utools : c.uframes
+            arr[n] = { x: 0, y: 0, z: 0, w: 0, p: 0, r: 0 }
+          } }
+        } else if (label === 'SETIND') {
+          this.startInput(`Активный ${this.frameType === 'TOOL' ? 'UTOOL' : 'UFRAME'} номер:`, s => {
+            const n = Math.round(Number(s))
+            if (this.frameType === 'TOOL' && n >= 0 && n <= 10) c.ut = n
+            if (this.frameType === 'USER' && n >= 0 && n <= 9) c.uf = n
+          })
+        }
+        return
+      }
+      case 'FRAME_DETAIL': {
+        if (label === 'DONE') this.back()
+        else if (label === '[METHOD]') this.message = 'Метод трёх точек: в мире 3'
+        return
+      }
+      case 'MASTER': {
+        if (label === 'RES_PCA') {
+          this.confirm = { text: 'Reset pulse coder alarm?', yes: () => {
+            this.message = c.resetPulseCoder() ? 'Pulse coder alarm reset. Теперь RESET и Mastering' : 'Сначала заменить батареи'
+          } }
+        } else if (label === 'DONE') this.back()
+        return
+      }
+    }
+  }
+
+  private enter() {
+    const c = this.c
+    const row = this.cur()
+    switch (this.screen) {
+      case 'SELECT': {
+        const p = this.programList()[row]
+        if (!p) return
+        if (c.task.status !== 'ABORTED') { this.message = 'Сначала ABORT текущей программы'; return }
+        c.select(p.name)
+        this.cursor.EDIT = 0
+        this.go('EDIT')
+        return
+      }
+      case 'MASTER': {
+        if (row === 1) {
+          this.confirm = { text: 'Master at zero position?', yes: () => {
+            this.message = c.masterZero() ? 'Mastered! Mastering завершён' : 'Робот не на нулевых метках (все оси 0)'
+          } }
+        } else this.message = 'В этом тренажёре только ZERO POSITION MASTER'
+        return
+      }
+      case 'FRAMES': this.detail = row + 1; this.go('FRAME_DETAIL'); return
+      case 'DATA':
+        if (this.dataType === 'PR') { this.detail = row + 1; this.fkey(4) }
+        return
+    }
+  }
+
+  private createProgram(raw: string) {
+    const name = raw.toUpperCase()
+    const c = this.c
+    if (!validProgramName(name)) { this.message = 'Имя: латинская буква, потом буквы, цифры, _'; return }
+    if (c.programs[name]) { this.message = `${name} уже есть`; return }
+    if (c.task.status !== 'ABORTED') { this.message = 'Сначала ABORT текущей программы'; return }
+    c.addProgram(newProgram(name))
+    c.select(name)
+    this.cursor.EDIT = 0
+    this.go('EDIT')
+  }
+
+  // =====================================================================
+  // EDIT: points and touchup
+  // =====================================================================
+
+  /** SHIFT+POINT: add a motion line with a new point at the current position */
+  recordPoint(defIdx = this.defMotion) {
+    const c = this.c
+    const p = this.prog()
+    if (!p) return
+    if (c.task.status === 'RUNNING') { this.message = 'Программа выполняется'; return }
+    const d = DEFAULT_MOTIONS[defIdx]
+    const n = nextPointNumber(p)
+    p.points[n] = { pos: c.currentCart() }
+    const line: Instr = { t: 'MOVE', m: d.m, pos: { k: 'P', n }, speed: d.speed, unit: d.unit, term: { ...d.term } }
+    const cur = this.cur()
+    // on [End] append, otherwise insert below the cursor line
+    const at = cur >= p.lines.length ? p.lines.length : cur + 1
+    p.lines.splice(at, 0, line)
+    this.cursor.EDIT = at
+    if (c.task.status === 'ABORTED') c.setLine(at)
+    this.message = `Точка P[${n}] записана`
+  }
+
+  /** SHIFT+TOUCHUP: overwrite the point of the cursor line with the current position */
+  touchup() {
+    const c = this.c
+    const p = this.prog()
+    const l = p?.lines[this.cur()]
+    if (!p || !isMotion(l)) { this.message = 'TOUCHUP только на строке движения'; return }
+    if (l.pos.k === 'P') {
+      p.points[l.pos.n] = { ...p.points[l.pos.n], pos: c.currentCart() }
+      this.message = `Position has been recorded to P[${l.pos.n}].`
+    } else {
+      c.PR[l.pos.n] = c.currentCart()
+      this.message = `Position has been recorded to PR[${l.pos.n}].`
+    }
+  }
+
+  private fwd() {
+    const c = this.c
+    if (this.fwdDisabled) { this.message = 'FWD/BWD отключены (FCTN)'; return }
+    if (c.task.status === 'RUNNING') return
+    const line = this.screen === 'EDIT' ? this.cur() : undefined
+    if (c.run(true, line)) this.message = ''
+    else this.message = c.lastWarn ? `${c.lastWarn.code} ${c.lastWarn.text}${c.lastWarn.detail ? ': ' + c.lastWarn.detail : ''}` : ''
+  }
+  private bwd() {
+    const c = this.c
+    if (this.fwdDisabled) { this.message = 'FWD/BWD отключены (FCTN)'; return }
+    if (c.backward()) this.message = ''
+    else this.message = c.lastWarn ? `${c.lastWarn.code} ${c.lastWarn.text}${c.lastWarn.detail ? ': ' + c.lastWarn.detail : ''}` : ''
+  }
+
+  private setPrElement(row: number, v: number) {
+    if (!Number.isFinite(v)) return
+    const pr = this.c.PR[this.detail]
+    if (!pr) return
+    if (pr.kind === 'joint') pr.j[row] = v
+    else pr.pose[(['x', 'y', 'z', 'w', 'p', 'r'] as const)[row]] = v
+  }
+  private setFrameElement(row: number, v: number) {
+    if (!Number.isFinite(v)) return
+    const arr = this.frameType === 'TOOL' ? this.c.utools : this.c.uframes
+    arr[this.detail][(['x', 'y', 'z', 'w', 'p', 'r'] as const)[row]] = v
+  }
+
+  // =====================================================================
+  // view
+  // =====================================================================
+
+  view(): PendantView {
+    const c = this.c
+    // while the program runs, the EDIT cursor follows the executing line
+    const top = c.current
+    if (this.screen === 'EDIT' && top && top.prog === c.selected && c.task.status === 'RUNNING') this.cursor.EDIT = top.line
+    const { title, titleRight, rows } = this.screenRows()
+    const st = c.task.status
+    const a = c.alarms[0]
+    const fk = this.confirm ? ['', '', '', 'YES', 'NO'] : (this.fpages()[this.fpage] ?? ['', '', '', '', ''])
+    const nextMark = !this.confirm && this.fpages().length > 1
+    let prompt = this.message
+    if (this.input) prompt = `${this.input.label} ${this.input.buf}_`
+    if (this.confirm) prompt = this.confirm.text
+    const helpCode = this.screen === 'ALARM' && this.helpOpen
+      ? (this.alarmView === 'ACTIVE' ? c.alarms : c.history)[this.cur()]?.code
+      : undefined
+    const def = helpCode ? alarmDef(helpCode) : null
+    const lineNo = top ? (top.line >= (c.programs[top.prog]?.lines.length ?? 0) ? 'END' : String(top.line + 1)) : ''
+    return {
+      lamps: {
+        busy: c.busy, step: c.stepMode, hold: st === 'PAUSED' && c.task.pauseReason === 'hold', fault: c.fault,
+        run: st === 'RUNNING', io: c.uopEnabled, prod: c.mode === 'AUTO' && st === 'RUNNING', tcyc: false
+      },
+      status: {
+        prog: top?.prog ?? c.selected, line: lineNo ? `LINE ${lineNo}` : '', mode: c.mode,
+        state: st === 'RUNNING' ? 'RUNNING' : st === 'PAUSED' ? 'PAUSED' : 'ABORTED',
+        coord: c.coord, override: ovrText(c.override)
+      },
+      alarm: a ? `${a.code} ${a.text}` : c.lastWarn ? `${c.lastWarn.code} ${c.lastWarn.text}` : '',
+      title, titleRight, rows, prompt,
+      fkeys: fk.map((s, i) => (i === 4 && nextMark && !s ? '>' : s)) as PendantView['fkeys'],
+      popup: this.popup ? { title: this.popup.title, items: this.popup.items, cursor: this.popup.cursor } : undefined,
+      help: def ? { code: def.code, text: def.text, what: def.what, todo: def.todo } : undefined
+    }
+  }
+
+  private screenRows(): { title: string; titleRight: string; rows: Row[] } {
+    const c = this.c
+    const cur = this.cur()
+    const mark = (rows: Row[]) => rows.map((r, i) => (i === cur ? { ...r, cur: true } : r))
+    switch (this.screen) {
+      case 'HINTS':
+        return {
+          title: 'UTILITIES Hints', titleRight: '',
+          rows: [
+            { text: 'FANUC R-30iB Plus' },
+            { text: 'Robot.Pult trainer' },
+            { text: '' },
+            { text: 'SELECT - список программ' },
+            { text: 'EDIT   - программа' },
+            { text: 'DATA   - регистры R[] и PR[]' },
+            { text: 'MENU   - все экраны' },
+            { text: 'SHIFT + J1..J6 - движение (Jog)' },
+            { text: 'RESET  - сбросить Alarm' }
+          ]
+        }
+      case 'SELECT': {
+        const list = this.programList()
+        const rows = list.map((p, i) => ({ text: `${String(i + 1).padStart(3)} ${p.name.padEnd(12)} ${p.comment}`, run: c.selected === p.name }))
+        return { title: 'Select', titleRight: `${list.length} programs`, rows: rows.length ? mark(rows) : [{ text: 'Нет программ. F2 CREATE', dim: true }] }
+      }
+      case 'EDIT': {
+        const p = this.prog()
+        if (!p) return { title: 'EDIT', titleRight: '', rows: [] }
+        const text = programText(p, { prComment: n => c.prComment[n] || undefined, rComment: n => c.rComment[n] || undefined })
+        const top = c.current
+        const runLine = top && top.prog === p.name && c.task.status !== 'ABORTED' ? top.line : -1
+        const rows = text.map((t, i) => ({ text: t, run: i === runLine, dim: i === p.lines.length }))
+        return { title: p.name, titleRight: `${Math.min(cur + 1, p.lines.length + 1)}/${p.lines.length + 1}`, rows: mark(rows) }
+      }
+      case 'DATA': {
+        if (this.dataType === 'R') {
+          const rows = Array.from({ length: 200 }, (_, i) => ({ text: `R[${String(i + 1).padStart(3)}:${(c.rComment[i + 1] || '').padEnd(12)}] = ${fmt(c.R[i + 1])}` }))
+          return { title: 'DATA Registers', titleRight: '', rows: mark(rows) }
+        }
+        const rows = Array.from({ length: 100 }, (_, i) => ({ text: `PR[${String(i + 1).padStart(3)}:${(c.prComment[i + 1] || '').padEnd(12)}] = ${c.PR[i + 1] ? 'R' : '*'}` }))
+        return { title: 'DATA Position Reg', titleRight: '', rows: mark(rows) }
+      }
+      case 'PR_DETAIL': {
+        const pr = c.PR[this.detail]
+        const rows: Row[] = !pr ? [] : pr.kind === 'joint'
+          ? pr.j.map((v, i) => ({ text: `J${i + 1} ${f3(v)} deg` }))
+          : (['X', 'Y', 'Z', 'W', 'P', 'R'] as const).map((k, i) => ({ text: `${k} ${f3([pr.pose.x, pr.pose.y, pr.pose.z, pr.pose.w, pr.pose.p, pr.pose.r][i])} ${i < 3 ? 'mm' : 'deg'}` }))
+        return { title: `Position Detail PR[${this.detail}]`, titleRight: pr?.kind === 'cart' ? `UF:F UT:F  ${pr.cfg}` : 'JOINT', rows: mark(rows) }
+      }
+      case 'POSITION': {
+        let rows: Row[]
+        if (this.posView === 'JOINT') rows = c.joints.map((v, i) => ({ text: `J${i + 1} ${f3(v)} deg` }))
+        else {
+          const p = this.posView === 'USER' ? c.tcpUser() : c.tcpWorldPose()
+          rows = [
+            { text: `X ${f3(p.x)} mm   W ${f3(p.w)} deg` },
+            { text: `Y ${f3(p.y)} mm   P ${f3(p.p)} deg` },
+            { text: `Z ${f3(p.z)} mm   R ${f3(p.r)} deg` },
+            { text: '' },
+            { text: `Config: ${c.config()}` }
+          ]
+        }
+        return { title: `Position  ${this.posView === 'JOINT' ? 'Joint' : this.posView === 'USER' ? 'User Frame' : 'World'}`, titleRight: `Tool: ${c.ut}  Frame: ${this.posView === 'WORLD' ? 0 : c.uf}`, rows }
+      }
+      case 'ALARM': {
+        const list = this.alarmView === 'ACTIVE' ? c.alarms : c.history
+        const rows = list.map((a, i) => ({ text: `${String(i + 1).padStart(3)} ${a.code} ${a.text}${a.detail ? ` (${a.detail})` : ''}` }))
+        return { title: this.alarmView === 'ACTIVE' ? 'Alarm: Active' : 'Alarm: Hist', titleRight: `${list.length}`, rows: rows.length ? mark(rows) : [{ text: 'Нет активных Alarm', dim: true }] }
+      }
+      case 'IO': {
+        const t = this.ioType
+        const arr = c[t]
+        const rows = Array.from({ length: 64 }, (_, i) => ({ text: `${t}[${String(i + 1).padStart(3)}]  ${arr[i + 1] ? 'ON ' : 'OFF'}  ${c.ioComment[t][i + 1] ?? (t === 'UI' ? UI_NAMES[i + 1] ?? '' : t === 'UO' ? UO_NAMES[i + 1] ?? '' : '')}` }))
+        return { title: `I/O ${t === 'DI' || t === 'DO' ? 'Digital' : t === 'RI' || t === 'RO' ? 'Robot' : 'UOP'} ${t.endsWith('I') ? 'In' : 'Out'}`, titleRight: '', rows: mark(rows) }
+      }
+      case 'FRAMES': {
+        const tool = this.frameType === 'TOOL'
+        const arr = tool ? c.utools : c.uframes
+        const n = tool ? 10 : 9
+        const rows = Array.from({ length: n }, (_, i) => {
+          const f = arr[i + 1]
+          return { text: `${String(i + 1).padStart(2)} ${f.x.toFixed(1).padStart(8)} ${f.y.toFixed(1).padStart(8)} ${f.z.toFixed(1).padStart(8)}  ${(tool ? c.frameComments.ut : c.frameComments.uf)[i + 1] ?? ''}` }
+        })
+        return { title: tool ? 'Tool Frame Setup / Direct Entry' : 'User Frame Setup / Direct Entry', titleRight: `Active ${tool ? 'TOOL' : 'UFRAME'} $MNUFRAMENUM=${tool ? c.ut : c.uf}`, rows: mark(rows) }
+      }
+      case 'FRAME_DETAIL': {
+        const f = (this.frameType === 'TOOL' ? c.utools : c.uframes)[this.detail]
+        const rows = (['X', 'Y', 'Z', 'W', 'P', 'R'] as const).map((k, i) => ({ text: `${k}: ${f3([f.x, f.y, f.z, f.w, f.p, f.r][i])}` }))
+        return { title: `${this.frameType === 'TOOL' ? 'Tool' : 'User'} Frame ${this.detail}`, titleRight: 'Direct Entry', rows: mark(rows) }
+      }
+      case 'MASTER': {
+        const rows = ['1 FIXTURE POSITION MASTER', '2 ZERO POSITION MASTER', '3 QUICK MASTER', '4 QUICK MASTER FOR SINGLE AXIS', '5 SINGLE AXIS MASTER', '6 SET QUICK MASTER REF', '7 CALIBRATE'].map(text => ({ text }))
+        return { title: 'SYSTEM Master/Cal', titleRight: c.mastered ? 'Mastered' : 'NOT MASTERED', rows: mark(rows) }
+      }
+      case 'USER':
+        return { title: 'USER', titleRight: '', rows: c.userMessages.slice(0, 12).map(text => ({ text })) }
+    }
+  }
+}
+
+const fmt = (v: number | undefined) => (v === undefined ? '0' : Number.isInteger(v) ? String(v) : v.toFixed(3))
+
+export const UI_NAMES: Record<number, string> = {
+  1: '*IMSTP', 2: '*HOLD', 3: '*SFSPD', 4: 'CSTOPI', 5: 'RESET', 6: 'START', 7: 'HOME', 8: 'ENBL',
+  9: 'PNS1/RSR1', 10: 'PNS2/RSR2', 11: 'PNS3/RSR3', 12: 'PNS4/RSR4', 13: 'PNS5/RSR5', 14: 'PNS6/RSR6', 15: 'PNS7/RSR7', 16: 'PNS8/RSR8',
+  17: 'PNSTROBE', 18: 'PROD_START'
+}
+export const UO_NAMES: Record<number, string> = {
+  1: 'CMDENBL', 2: 'SYSRDY', 3: 'PROGRUN', 4: 'PAUSED', 5: 'HELD', 6: 'FAULT', 7: 'ATPERCH', 8: 'TPENBL', 9: 'BATALM', 10: 'BUSY',
+  11: 'ACK1/SNO1', 12: 'ACK2/SNO2', 13: 'ACK3/SNO3', 14: 'ACK4/SNO4', 15: 'ACK5/SNO5', 16: 'ACK6/SNO6', 17: 'ACK7/SNO7', 18: 'ACK8/SNO8',
+  19: 'SNACK', 20: 'Reserved'
+}
+
