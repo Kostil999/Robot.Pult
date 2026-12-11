@@ -87,6 +87,8 @@ export interface Stats {
   raised: string[]
   /** finished top level program runs */
   runsFinished: number
+  /** programs held (HOLD key, *HOLD) */
+  holds: number
 }
 
 /** UOP inputs and outputs (FANUC standard assignment) */
@@ -168,7 +170,7 @@ export class Controller {
   motion: Motion | null = null
   private jog: Jog | null = null
   tcpSpeed = 0
-  stats: Stats = { maxSpeedT1: 0, maxSpeed: 0, raised: [], runsFinished: 0 }
+  stats: Stats = { maxSpeedT1: 0, maxSpeed: 0, raised: [], runsFinished: 0, holds: 0 }
   /** last collision: what was hit */
   collision = ''
 
@@ -656,7 +658,7 @@ export class Controller {
   }
 
   hold() {
-    if (this.task.status === 'RUNNING') this.pause('hold')
+    if (this.task.status === 'RUNNING') { this.pause('hold'); this.stats.holds++ }
     this.jog = null
   }
   pause(reason: string) {

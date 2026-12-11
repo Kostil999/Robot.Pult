@@ -18,7 +18,7 @@ export const WORLDS: WorldMeta[] = [
   { n: 5, id: 'w5', title: 'Greifer и сигналы', tagline: 'Vakuumgreifer, DO и RO, WAIT DI, Pick and Place с Band', theme: 'greifer', ready: true },
   { n: 6, id: 'w6', title: 'Логика', tagline: 'R[], счётчик, IF, JMP, LBL, SELECT, CALL, Home', theme: 'logik', ready: true },
   { n: 7, id: 'w7', title: 'Palette', tagline: 'PR[], OFFSET, Lagenbild, Zwischenlage, полная Palette', theme: 'palette', ready: true },
-  { n: 8, id: 'w8', title: 'Robot и SPS', tagline: 'UOP, AUTO, RSR и PNS, Handshake, Störung от SPS', theme: 'sps' },
+  { n: 8, id: 'w8', title: 'Robot и SPS', tagline: 'UOP, AUTO, RSR и PNS, Handshake, Störung от SPS', theme: 'sps', ready: true },
   { n: 9, id: 'w9', title: 'Störungen', tagline: 'Журнал Alarm, Recovery, коллизия, батарея, Mastering, Backup', theme: 'stoerung' },
   { n: 10, id: 'w10', title: 'Ячейка LINEx', tagline: 'Как на работе: Pickpoint, Endpunkt, Transferwagen, Wiederanlauf', theme: 'linex' }
 ]
