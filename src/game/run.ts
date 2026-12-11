@@ -105,24 +105,40 @@ export function* actSteps(x: Ctx, a: Act): Generator<void, void, void> {
     case 'jogTo': {
       if (c.deadman !== 'enabled') { c.setDeadman('enabled'); c.tick(TICK_MS); c.reset() }
       for (let i = 0; i < 4 && c.coord !== 'WORLD'; i++) { tp.tap('COORD'); yield }
+      const start = c.override === 'FINE' || c.override === 'VFINE' ? 10 : c.override
+      // the override keys, pressed until the value is there
+      function* ovr(target: number) {
+        for (let i = 0; i < 40 && c.override !== target; i++) {
+          const v = c.overrideValue()
+          tp.tap(c.override === 'FINE' || c.override === 'VFINE' || v < target ? 'OVR+' : 'OVR-')
+          yield
+        }
+      }
       for (let ax = 0; ax < 3; ax++) {
         const get = () => c.tcpWorld().p[ax]
-        let d = a.to[ax] - get()
-        if (Math.abs(d) < 0.5) continue
-        const key = `J${ax + 1}${d > 0 ? '+' : '-'}` as JogKey
-        tp.press('SHIFT')
-        tp.press(key)
-        for (let t = 0; t < 60000; t += TICK_MS) {
-          d = a.to[ax] - get()
-          if ((key.endsWith('+') ? d : -d) <= 0.3) break
+        for (const phase of [0, 1]) {
+          let d = a.to[ax] - get()
+          if (Math.abs(d) < 0.3) break
+          if (phase === 0 && Math.abs(d) < 30) continue
+          if (phase === 1) yield* ovr(1)
+          else yield* ovr(start)
+          const key = `J${ax + 1}${d > 0 ? '+' : '-'}` as JogKey
+          tp.press('SHIFT')
+          tp.press(key)
+          for (let t = 0; t < 60000; t += TICK_MS) {
+            d = a.to[ax] - get()
+            const left = key.endsWith('+') ? d : -d
+            if (left <= (phase === 0 ? 30 : 0.25)) break
+            cell.tick(TICK_MS)
+            yield
+          }
+          tp.release(key)
+          tp.release('SHIFT')
           cell.tick(TICK_MS)
           yield
         }
-        tp.release(key)
-        tp.release('SHIFT')
-        cell.tick(TICK_MS)
-        yield
       }
+      yield* ovr(start)
       return
     }
     case 'fwd': {
