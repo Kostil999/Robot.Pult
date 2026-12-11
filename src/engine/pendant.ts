@@ -417,7 +417,7 @@ export class Pendant {
   private fpages(): string[][] {
     switch (this.screen) {
       case 'SELECT': return [['[TYPE]', 'CREATE', 'DELETE', 'MONITOR', '[ATTR]'], ['COPY', 'DETAIL', 'LOAD', 'SAVE AS', 'PRINT']]
-      case 'EDIT': return [['POINT', '', '', '[CHOICE]', 'TOUCHUP'], ['[INST]', '[EDCMD]', 'POSITION', '', '']]
+      case 'EDIT': return [['POINT', '', '', '[CHOICE]', 'TOUCHUP'], ['[INST]', '[EDCMD]', 'POSITION', '[CHOICE]', '']]
       case 'DATA': return this.dataType === 'R'
         ? [['[TYPE]', '', '', '', '']]
         : [['[TYPE]', 'MOVE_TO', 'RECORD', 'POSITION', 'CLEAR']]

@@ -4,5 +4,6 @@ import { world2 } from './world2'
 import { world3 } from './world3'
 import { world4 } from './world4'
 import { world5 } from './world5'
+import { world6 } from './world6'
 
-export const CONTENT: Record<string, World> = { w1: world1, w2: world2, w3: world3, w4: world4, w5: world5 }
+export const CONTENT: Record<string, World> = { w1: world1, w2: world2, w3: world3, w4: world4, w5: world5, w6: world6 }
