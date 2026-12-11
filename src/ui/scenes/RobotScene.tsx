@@ -6,6 +6,7 @@ import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js'
 import type { Mat3, Vec3 } from '../../engine'
 import { compose, poseToXform } from '../../engine'
 import type { Cell, Marker } from '../../sim/cell'
+import { bandLength, bandPoint, bandRz } from '../../sim/devices'
 
 /** robot mm, Z up  ->  three metres, Y up */
 const P = (v: Vec3) => new THREE.Vector3(v[0] / 1000, v[2] / 1000, -v[1] / 1000)
@@ -140,6 +141,73 @@ export function RobotScene({ cell, markers, className }: Props) {
       scene.add(m)
     }
 
+    // Band: a dark belt with a moving stripe pattern, and the Lichtschranke
+    const devs = cell.def.devices ?? {}
+    let belt: THREE.Mesh | null = null
+    let beam: THREE.Mesh | null = null
+    const beamMat = new THREE.MeshBasicMaterial({ color: 0x26b864, transparent: true, opacity: 0.8 })
+    if (devs.band) {
+      const b = devs.band
+      const len = bandLength(b)
+      const tex = (() => {
+        const cv = new THREE.DataTexture(new Uint8Array([40, 44, 50, 255, 28, 31, 36, 255]), 1, 2)
+        cv.wrapS = cv.wrapT = THREE.RepeatWrapping
+        cv.magFilter = THREE.NearestFilter
+        cv.needsUpdate = true
+        cv.repeat.set(1, len / 80)
+        return cv
+      })()
+      belt = new THREE.Mesh(new THREE.PlaneGeometry(b.width / 1000, len / 1000), new THREE.MeshStandardMaterial({ map: tex, roughness: 0.9 }))
+      belt.rotation.x = -Math.PI / 2
+      const mid = bandPoint(b, len / 2)
+      belt.position.copy(P([mid[0], mid[1], b.from[2] + 1]))
+      belt.rotation.z = (bandRz(b) - 90) * Math.PI / 180
+      belt.receiveShadow = true
+      scene.add(belt)
+      if (b.ls) {
+        const at = bandPoint(b, len - b.ls.at)
+        const rz = bandRz(b) * Math.PI / 180
+        const nx = -Math.sin(rz), ny = Math.cos(rz)
+        const w = b.width / 2 + 60
+        const a1 = P([at[0] + nx * w, at[1] + ny * w, b.from[2] + 60]), a2 = P([at[0] - nx * w, at[1] - ny * w, b.from[2] + 60])
+        for (const a of [a1, a2]) {
+          const post = new THREE.Mesh(new THREE.BoxGeometry(0.03, 0.14, 0.03), new THREE.MeshStandardMaterial({ color: 0x1f5fae }))
+          post.position.set(a.x, a.y, a.z)
+          scene.add(post)
+        }
+        beam = link(0.004, 0x26b864)
+        beam.material = beamMat
+        place(beam, a1, a2)
+        scene.add(beam)
+      }
+    }
+    // parts (Karton, Zwischenlage)
+    const partMeshes = new Map<number, THREE.Mesh>()
+    const partMat = new THREE.MeshStandardMaterial({ color: 0xc79a5b, roughness: 0.85 })
+    const sheetMat = new THREE.MeshStandardMaterial({ color: 0xd9d2bf, roughness: 0.9 })
+    const dropMat = new THREE.MeshStandardMaterial({ color: 0xd9534f, roughness: 0.85 })
+    function syncParts() {
+      const seen = new Set<number>()
+      for (const pt of cell.dev.st.parts) {
+        seen.add(pt.id)
+        let m = partMeshes.get(pt.id)
+        if (!m) {
+          m = new THREE.Mesh(new THREE.BoxGeometry(pt.size[0] / 1000, pt.size[2] / 1000, pt.size[1] / 1000), pt.sheet ? sheetMat : partMat)
+          m.castShadow = true
+          m.receiveShadow = true
+          const e = new THREE.LineSegments(new THREE.EdgesGeometry(m.geometry), new THREE.LineBasicMaterial({ color: 0x6b4f2a }))
+          m.add(e)
+          partMeshes.set(pt.id, m)
+          scene.add(m)
+        }
+        m.material = pt.dropped ? dropMat : pt.sheet ? sheetMat : partMat
+        m.position.copy(P([pt.pos[0], pt.pos[1], pt.pos[2] + pt.size[2] / 2]))
+        m.rotation.set(0, pt.rz * Math.PI / 180, 0)
+      }
+      for (const [id, m] of partMeshes) if (!seen.has(id)) { scene.remove(m); m.geometry.dispose(); partMeshes.delete(id) }
+    }
+    let beltShift = 0
+
     // robot
     const base = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.28, 0.2, 32), new THREE.MeshStandardMaterial({ color: 0x3a4048, roughness: 0.6 }))
     base.position.y = 0.1
@@ -267,6 +335,16 @@ export function RobotScene({ cell, markers, className }: Props) {
       const hit = c.alarms.some(a => a.code === 'SRVO-050')
       for (const m of armMats) m.emissive.setHex(hit ? 0x7a0a05 : 0x000000)
       if (door) { door.visible = !cell.doorOpen; doorMat.opacity = 0.55 }
+      // devices
+      const ds = cell.dev.st
+      const cupMat = cup.material as THREE.MeshStandardMaterial
+      cupMat.emissive.setHex(ds.grip >= 1 ? (ds.held ? 0x1d6b3a : 0x6b5200) : 0x000000)
+      if (belt && devs.band && ds.bandRunning) {
+        const map = (belt.material as THREE.MeshStandardMaterial).map
+        if (map) { beltShift = performance.now() * devs.band.speed / 80000; map.offset.y = -beltShift }
+      }
+      if (beam && devs.band?.ls) beamMat.color.setHex(cell.c.DI[devs.band.ls.di] ? 0xd9534f : 0x26b864)
+      syncParts()
       syncMarkers()
       controls.update()
       renderer.render(scene, camera)

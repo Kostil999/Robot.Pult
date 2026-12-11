@@ -2,6 +2,7 @@
 // The UI only draws what view() returns and sends keys. Pure TS.
 
 import { alarmDef } from './alarms'
+import { type Xform, frameFromThreePoints, tcpFromThreePoints, xformToPose } from './math'
 import type { Controller, Override } from './controller'
 import { EDCMD, type Field, INST_MENU, fieldRanges, fieldsOf, renumber } from './editor'
 import { type IoKind, type Instr, type Program, type Term, cloneProgram, instrText, isMotion, newProgram, nextPointNumber, programText, validProgramName } from './tp'
@@ -108,6 +109,9 @@ export class Pendant {
   detail = 1
   /** PR_DETAIL shows a position register or a point P[] of the selected program */
   detailOf: 'PR' | 'P' = 'PR'
+  /** FRAME_DETAIL: Direct Entry or Three Point, and the recorded points per frame */
+  frameMethod: 'DIRECT' | 'THREE' = 'DIRECT'
+  threePts: Record<string, (Xform | null)[]> = {}
   /** default motion for SHIFT+POINT */
   defMotion = 0
   /** Disable FWD/BWD from FCTN */
@@ -394,7 +398,7 @@ export class Pendant {
         return
       }
       case 'FRAME_DETAIL': {
-        this.startInput('Значение:', s => this.setFrameElement(row, Number(s)), false, k)
+        if (this.frameMethod === 'DIRECT') this.startInput('Значение:', s => this.setFrameElement(row, Number(s)), false, k)
         return
       }
       case 'EDIT': {
@@ -422,7 +426,9 @@ export class Pendant {
       case 'ALARM': return [['[TYPE]', '', this.alarmView === 'ACTIVE' ? 'HIST' : 'ACTIVE', this.alarmView === 'HIST' ? 'CLEAR' : '', 'HELP']]
       case 'IO': return [['[TYPE]', 'CONFIG', 'IN/OUT', 'ON', 'OFF']]
       case 'FRAMES': return [['[TYPE]', 'DETAIL', '[OTHER]', 'CLEAR', 'SETIND']]
-      case 'FRAME_DETAIL': return [['[TYPE]', '[METHOD]', 'FRAME', '', 'DONE']]
+      case 'FRAME_DETAIL': return this.frameMethod === 'THREE'
+        ? [['[TYPE]', '[METHOD]', 'FRAME', 'MOVE_TO', 'RECORD'], ['DONE', '', '', '', '']]
+        : [['[TYPE]', '[METHOD]', 'FRAME', '', 'DONE']]
       case 'MASTER': return [['[TYPE]', 'LOAD', 'RES_PCA', '', 'DONE']]
       default: return [['', '', '', '', '']]
     }
@@ -566,7 +572,15 @@ export class Pendant {
       }
       case 'FRAME_DETAIL': {
         if (label === 'DONE') this.back()
-        else if (label === '[METHOD]') this.message = 'Метод трёх точек: в мире 3'
+        else if (label === '[METHOD]') {
+          this.popup = {
+            kind: 'TYPE', title: 'METHOD', items: ['1 Three Point', '2 Direct Entry'], cursor: this.frameMethod === 'THREE' ? 0 : 1,
+            onPick: i => { this.popup = null; this.frameMethod = i === 0 ? 'THREE' : 'DIRECT'; this.cursor.FRAME_DETAIL = 0 }
+          }
+        } else if (label === 'RECORD') {
+          if (!c.shift) { this.message = 'RECORD: держите SHIFT'; return }
+          this.recordFramePoint(row)
+        } else if (label === 'MOVE_TO') this.message = 'MOVE_TO в этом тренажёре нет: подведите робота клавишами'
         return
       }
       case 'MASTER': {
@@ -845,6 +859,35 @@ export class Pendant {
     if (pr.kind === 'joint') pr.j[row] = v
     else pr.pose[(['x', 'y', 'z', 'w', 'p', 'r'] as const)[row]] = v
   }
+  private threeKey() { return `${this.frameType}${this.detail}` }
+  /** SHIFT+RECORD in Three Point: tool frame records the flange, user frame records the TCP */
+  recordFramePoint(row: number) {
+    const c = this.c
+    if (row > 2) { this.message = 'Курсор на строку точки (1, 2 или 3)'; return }
+    const key = this.threeKey()
+    const pts = this.threePts[key] ?? (this.threePts[key] = [null, null, null])
+    pts[row] = this.frameType === 'TOOL' ? c.flange() : c.tcpWorld()
+    this.message = 'Position has been recorded'
+    if (pts.every(Boolean)) {
+      const x = pts as Xform[]
+      if (this.frameType === 'TOOL') {
+        const t = tcpFromThreePoints(x)
+        if (!t || x.some((a, i) => x.some((b, j) => j > i && Math.acos(Math.min(1, Math.max(-1, (a.R[0] * b.R[0] + a.R[3] * b.R[3] + a.R[6] * b.R[6] + a.R[1] * b.R[1] + a.R[4] * b.R[4] + a.R[7] * b.R[7] + a.R[2] * b.R[2] + a.R[5] * b.R[5] + a.R[8] * b.R[8] - 1) / 2))) * 180 / Math.PI < 20))) {
+          this.message = 'Точки слишком похожи: поверните запястье сильнее (больше 20 градусов)'
+          return
+        }
+        const f = c.utools[this.detail]
+        c.utools[this.detail] = { ...f, x: t[0], y: t[1], z: t[2] }
+        this.message = 'Tool Frame посчитан'
+      } else {
+        const fr = frameFromThreePoints(x[0].p, x[1].p, x[2].p)
+        if (!fr) { this.message = 'Точки на одной линии: X и Y должны расходиться'; return }
+        c.uframes[this.detail] = xformToPose(fr)
+        this.message = 'User Frame посчитан'
+      }
+    }
+  }
+
   private setFrameElement(row: number, v: number) {
     if (!Number.isFinite(v)) return
     const arr = this.frameType === 'TOOL' ? this.c.utools : this.c.uframes
@@ -986,6 +1029,13 @@ export class Pendant {
       }
       case 'FRAME_DETAIL': {
         const f = (this.frameType === 'TOOL' ? c.utools : c.uframes)[this.detail]
+        if (this.frameMethod === 'THREE') {
+          const pts = this.threePts[this.threeKey()] ?? [null, null, null]
+          const names = this.frameType === 'TOOL' ? ['Approach point 1', 'Approach point 2', 'Approach point 3'] : ['Orient Origin Point', 'X Direction Point', 'Y Direction Point']
+          const rows: Row[] = names.map((n, i) => ({ text: `${i + 1} ${n.padEnd(20)} ${pts[i] ? 'RECORDED' : 'UNINIT'}` }))
+          rows.push({ text: '' }, { text: `X ${f3(f.x)}  Y ${f3(f.y)}  Z ${f3(f.z)}`, dim: true }, { text: `W ${f3(f.w)}  P ${f3(f.p)}  R ${f3(f.r)}`, dim: true })
+          return { title: `${this.frameType === 'TOOL' ? 'Tool' : 'User'} Frame ${this.detail}`, titleRight: 'Three Point', rows: mark(rows) }
+        }
         const rows = (['X', 'Y', 'Z', 'W', 'P', 'R'] as const).map((k, i) => ({ text: `${k}: ${f3([f.x, f.y, f.z, f.w, f.p, f.r][i])}` }))
         return { title: `${this.frameType === 'TOOL' ? 'Tool' : 'User'} Frame ${this.detail}`, titleRight: 'Direct Entry', rows: mark(rows) }
       }

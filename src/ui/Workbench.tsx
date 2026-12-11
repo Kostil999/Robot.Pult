@@ -78,7 +78,7 @@ export function Workbench({ x, markers, children, top }: { x: Ctx; markers?: Mar
           {top}
           <RobotScene cell={x.cell} markers={markers} className="big" />
           <div className="bench-text">{children}</div>
-          <SignalPanel c={x.c} />
+          <SignalPanel c={x.c} cell={x.cell} />
         </div>
         <div className="bench-right">{pendant}</div>
       </div>
@@ -89,7 +89,7 @@ export function Workbench({ x, markers, children, top }: { x: Ctx; markers?: Mar
       {top}
       <RobotScene cell={x.cell} markers={markers} />
       <div className="bench-text">{children}</div>
-      <SignalPanel c={x.c} />
+      <SignalPanel c={x.c} cell={x.cell} />
       <div className="sheet-spacer" />
       <Sheet strip={
         <div className="strip-status mono">

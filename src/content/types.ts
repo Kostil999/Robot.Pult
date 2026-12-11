@@ -1,5 +1,5 @@
 // Lessons and challenges. Pure data plus small check functions (no DOM).
-import type { Controller, Deadman, JogKey, Key, Mode, Pendant, Pose } from '../engine'
+import type { Controller, Deadman, JogKey, Key, Mode, Pendant, Pose, Program, Vec3 } from '../engine'
 import type { Cell, Marker } from '../sim/cell'
 
 /** State at the moment a step or challenge started, so checks can compare with it */
@@ -35,6 +35,16 @@ export type Act =
   | { a: 'wait'; ms: number }
   /** hold SHIFT and a jog key for some time or until a condition holds */
   | { a: 'jog'; key: JogKey; ms?: number; until?: (c: Controller) => boolean; say?: string }
+  /** WORLD jog of the TCP to a point, axis by axis (X, Y, Z), at the current override */
+  | { a: 'jogTo'; to: Vec3; say?: string }
+  /** hold SHIFT, press FWD (or BWD) and keep SHIFT until the program ends or the condition holds */
+  | { a: 'fwd'; bwd?: boolean; ms?: number; until?: (c: Controller) => boolean; say?: string }
+  /** an input from outside: a button or the SPS (DI, RI, UI) */
+  | { a: 'input'; io: 'DI' | 'RI' | 'UI'; n: number; on: boolean; say?: string }
+  /** the whole program typed in (Вставить ответ for programming tasks), then selected */
+  | { a: 'program'; prog: Program; say?: string }
+  /** text in an open text entry */
+  | { a: 'text'; text: string }
 
 export interface Quiz {
   q: string

@@ -1,5 +1,6 @@
 // Runs a lesson or challenge in the simulation: start state, solution actions, checks. Pure TS.
 import type { Controller, JogKey, Key } from '../engine'
+import { cloneProgram, programText } from '../engine'
 import type { Act, Ctx, Snapshot } from '../content/types'
 import { type Cell, makeCell } from '../sim/cell'
 import { Pendant } from '../engine'
@@ -43,6 +44,11 @@ export function actText(a: Act): string {
     case 'type': return `Набери ${a.text}`
     case 'wait': return `Подожди ${(a.ms / 1000).toFixed(1)} с`
     case 'jog': return a.say ?? `Держи SHIFT и ${jogName(a.key)}${a.ms ? ` примерно ${(a.ms / 1000).toFixed(1)} с` : ''}`
+    case 'jogTo': return a.say ?? `В WORLD подведи TCP к X ${a.to[0]}, Y ${a.to[1]}, Z ${a.to[2]}`
+    case 'fwd': return a.say ?? `Держи SHIFT, нажми ${a.bwd ? 'BWD' : 'FWD'} и держи SHIFT, пока программа идёт`
+    case 'input': return a.say ?? `Включи вход ${a.io}[${a.n}] = ${a.on ? 'ON' : 'OFF'} (нажми его на панели сигналов)`
+    case 'program': return a.say ?? `Программа ${a.prog.name}:\n${programText(a.prog).join('\n')}`
+    case 'text': return `Впиши текст: ${a.text}`
   }
 }
 
@@ -58,7 +64,11 @@ export function actKeys(acts: Act[]): string[] {
     else if (a.a === 'tp') s.add('TP ON/OFF')
     else if (a.a === 'estop') s.add('Not-Halt')
     else if (a.a === 'door') s.add('Schutztür')
-    else if (a.a === 'type') s.add('буквы')
+    else if (a.a === 'type' || a.a === 'text') s.add('буквы')
+    else if (a.a === 'jogTo') { s.add('COORD'); s.add('SHIFT'); s.add('X Y Z') }
+    else if (a.a === 'fwd') { s.add('SHIFT'); s.add(a.bwd ? 'BWD' : 'FWD') }
+    else if (a.a === 'input') s.add(`${a.io}[${a.n}]`)
+    else if (a.a === 'program') { s.add('EDIT'); s.add('[INST]'); s.add('POINT') }
   }
   return [...s]
 }
@@ -92,6 +102,54 @@ export function* actSteps(x: Ctx, a: Act): Generator<void, void, void> {
       tp.release('SHIFT')
       return
     }
+    case 'jogTo': {
+      if (c.deadman !== 'enabled') { c.setDeadman('enabled'); c.tick(TICK_MS); c.reset() }
+      for (let i = 0; i < 4 && c.coord !== 'WORLD'; i++) { tp.tap('COORD'); yield }
+      for (let ax = 0; ax < 3; ax++) {
+        const get = () => c.tcpWorld().p[ax]
+        let d = a.to[ax] - get()
+        if (Math.abs(d) < 0.5) continue
+        const key = `J${ax + 1}${d > 0 ? '+' : '-'}` as JogKey
+        tp.press('SHIFT')
+        tp.press(key)
+        for (let t = 0; t < 60000; t += TICK_MS) {
+          d = a.to[ax] - get()
+          if ((key.endsWith('+') ? d : -d) <= 0.3) break
+          cell.tick(TICK_MS)
+          yield
+        }
+        tp.release(key)
+        tp.release('SHIFT')
+        cell.tick(TICK_MS)
+        yield
+      }
+      return
+    }
+    case 'fwd': {
+      if (c.deadman !== 'enabled' && c.mode !== 'AUTO') { c.setDeadman('enabled'); c.tick(TICK_MS); c.reset() }
+      tp.press('SHIFT')
+      tp.tap(a.bwd ? 'BWD' : 'FWD')
+      const runs = c.stats.runsFinished
+      const limit = a.ms ?? 120000
+      for (let t = 0; t < limit; t += TICK_MS) {
+        cell.tick(TICK_MS)
+        yield
+        if (a.until ? a.until(c) : c.task.status !== 'RUNNING' || c.stats.runsFinished > runs) break
+      }
+      tp.release('SHIFT')
+      return
+    }
+    case 'input': c[a.io][a.n] = a.on; return
+    case 'program': {
+      const p = cloneProgram(a.prog)
+      if (c.task.status !== 'ABORTED') c.abort()
+      c.programs[p.name] = p
+      c.select(p.name)
+      tp.go('EDIT')
+      tp.cursor.EDIT = 0
+      return
+    }
+    case 'text': tp.setText(a.text); return
   }
 }
 

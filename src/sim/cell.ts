@@ -1,7 +1,8 @@
 // A robot cell: floor, fence with Schutztür, tables and obstacles as simple boxes, the robot arm as a chain of
 // spheres for the collision check. Pure TS: no DOM. The scene (src/ui/scenes) draws what is here.
 
-import { Controller, type Env, type Joints, type Vec3, add, compose, poseToXform, scale, sub, type Pose } from '../engine'
+import { Controller, type Env, type Joints, type Vec3, type Xform, add, compose, poseToXform, scale, sub, type Pose } from '../engine'
+import { Devices, type DevicesDef, type Part } from './devices'
 
 export interface Box {
   id: string
@@ -31,6 +32,10 @@ export interface CellDef {
   markers?: Marker[]
   /** the Greifer mounted on the flange (always there, whatever UTOOL is active): its tip relative to the flange */
   gripper?: Pose
+  /** Greifer signals, Band, Palette, parts, partner SPS */
+  devices?: DevicesDef
+  /** comments of signals, shown on the I/O screen */
+  io?: Partial<Record<'DI' | 'DO' | 'RI' | 'RO', Record<number, string>>>
 }
 
 /** Radii of the arm parts in mm, for the collision spheres */
@@ -60,9 +65,11 @@ export class Cell implements Env {
   /** what was hit last */
   lastHit = ''
   markers: Marker[]
+  dev: Devices
 
   constructor(def: CellDef, c?: Controller) {
     this.def = def
+    this.dev = new Devices(def.devices ?? {})
     this.markers = [...(def.markers ?? [])]
     this.c = c ?? new Controller({ joints: def.home })
     this.c.env = this
@@ -70,6 +77,9 @@ export class Cell implements Env {
     for (const [n, t] of Object.entries(def.tools ?? {})) {
       this.c.utools[Number(n)] = { x: t.x, y: t.y, z: t.z, w: t.w, p: t.p, r: t.r }
       if (t.comment) this.c.frameComments.ut[Number(n)] = t.comment
+    }
+    for (const [k, list] of Object.entries(def.io ?? {})) {
+      for (const [n, t] of Object.entries(list ?? {})) this.c.ioComment[k as 'DI'][Number(n)] = t
     }
     for (const [n, f] of Object.entries(def.frames ?? {})) {
       this.c.uframes[Number(n)] = { x: f.x, y: f.y, z: f.z, w: f.w, p: f.p, r: f.r }
@@ -96,6 +106,12 @@ export class Cell implements Env {
     seg(ch.wrist, ch.flange.p, R_WRIST, 2)
     // the mounted Greifer: from the flange to its tip
     if (this.def.gripper) seg(ch.flange.p, compose(ch.flange, poseToXform(this.def.gripper)).p, R_TOOL, 4)
+    // the part in the Greifer
+    const h = this.dev.st.held
+    if (h && c === this.c) {
+      const r = Math.min(h.size[0], h.size[1], h.size[2]) * 0.4
+      out.push({ p: add(h.pos, [0, 0, h.size[2] / 2]), r })
+    }
     return out
   }
 
@@ -121,6 +137,32 @@ export class Cell implements Env {
     const h = this.hit(c)
     if (h.depth > 0) this.lastHit = h.what
     return h.depth
+  }
+
+  /** Greifer tip as a frame (world) */
+  tip(c: Controller = this.c): Xform {
+    const ch = c.chain()
+    return this.def.gripper ? compose(ch.flange, poseToXform(this.def.gripper)) : ch.flange
+  }
+
+  /** height of the surface under a point: floor, tables, band, palettes and parts */
+  support(at: Vec3, self?: Part): number {
+    let z = 0
+    const inXY = (min: Vec3, max: Vec3) => at[0] >= min[0] && at[0] <= max[0] && at[1] >= min[1] && at[1] <= max[1]
+    for (const b of this.def.boxes) {
+      if (b.kind === 'fence' || b.kind === 'door' || b.kind === 'post') continue
+      if (inXY(b.min, b.max) && b.max[2] <= at[2] + 1) z = Math.max(z, b.max[2])
+    }
+    for (const p of this.dev.st.parts) {
+      if (p === self || p.state === 'held') continue
+      const hx = p.size[0] / 2, hy = p.size[1] / 2
+      if (Math.abs(at[0] - p.pos[0]) < hx && Math.abs(at[1] - p.pos[1]) < hy && p.pos[2] + p.size[2] <= at[2] + 1) z = Math.max(z, p.pos[2] + p.size[2])
+    }
+    return z
+  }
+
+  afterTick(c: Controller, dt: number) {
+    this.dev.step(c, dt, () => this.tip(c), (at, self) => this.support(at, self))
   }
 
   tick(ms: number) { this.c.tick(ms) }
@@ -157,7 +199,37 @@ export const TRAINING_CELL: CellDef = {
   frames: { 1: { x: 1000, y: -500, z: 700, w: 0, p: 0, r: 0, comment: 'Tisch' } }
 }
 
-export const CELLS: Record<string, CellDef> = { training: TRAINING_CELL }
+/**
+ * The line cell of worlds 5-9: a Band brings Karton from the right, a Lichtschranke near the end of the Band,
+ * a Vakuumgreifer, a Palette on the left with 2 x 2 places and 2 layers, a stack of Zwischenlagen.
+ */
+export const LINE_CELL: CellDef = {
+  id: 'linie',
+  name: 'Linie: Band und Palette',
+  home: [0, 0, 0, 0, -90, 0],
+  fence: { min: [-1600, -2200], max: [2400, 2200], height: 2000 },
+  boxes: [
+    ...fenceBoxes(-1600, -2200, 2400, 2200, 2000, -600, 600),
+    { id: 'band', name: 'Band', kind: 'band', min: [100, -1050, 0], max: [1200, -650, 700] },
+    { id: 'pallet', name: 'Palette', kind: 'pallet', min: [800, 600, 0], max: [1400, 1200, 150] },
+    { id: 'sheets', name: 'Zwischenlagen-Magazin', kind: 'table', min: [-400, 1000, 0], max: [200, 1600, 300] }
+  ],
+  gripper: { x: 0, y: 0, z: 220, w: 0, p: 0, r: 0 },
+  tools: { 1: { x: 0, y: 0, z: 220, w: 0, p: 0, r: 0, comment: 'Vakuumgreifer' } },
+  frames: { 1: { x: 800, y: 600, z: 150, w: 0, p: 0, r: 0, comment: 'Palette' } },
+  io: {
+    DI: { 1: 'Vakuum OK', 2: 'Lichtschranke Band', 3: 'Teil bereit', 5: 'Palette voll', 6: 'Palette da', 7: 'Taster Start', 8: 'Störung Band' },
+    DO: { 1: 'Vakuum EIN', 3: 'Teil genommen', 5: 'Palette fertig', 8: 'Lampe Störung' }
+  },
+  devices: {
+    grip: { type: 'vacuum', doOn: 1, diPart: 1, time: 200 },
+    band: { from: [100, -850, 700], to: [1200, -850, 700], width: 400, speed: 200, ls: { at: 150, di: 2 }, feed: { every: 2500, count: 0, size: [280, 280, 200] } },
+    palettes: [{ id: 'pal', name: 'Palette', origin: [800, 600, 150], cols: 2, rows: 2, layers: 2, pitch: [300, 300], layerH: 200, sheetH: 5, sps: { diFull: 5, doDone: 5, diPresent: 6 } }],
+    sps: { diPartReady: 3, doTaken: 3 }
+  }
+}
+
+export const CELLS: Record<string, CellDef> = { training: TRAINING_CELL, linie: LINE_CELL }
 
 export function makeCell(id: string): Cell {
   const def = CELLS[id] ?? TRAINING_CELL

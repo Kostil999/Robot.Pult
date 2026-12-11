@@ -358,3 +358,14 @@ code, .mono { font-family: var(--mono); -webkit-text-size-adjust: none; }
 .tp-text { display: flex; gap: 6px; margin: 6px 0; }
 .tp-text input { flex: 1; min-width: 0; font-size: 16px; -webkit-text-size-adjust: none; padding: 8px 10px; background: #f3f5f7; color: #121417; border: 2px solid var(--fanuc); border-radius: 4px; }
 .tp-text .pk { min-width: 72px; }
+button.led.in { cursor: pointer; padding: 0; font: inherit; font-size: 8.5px; border-style: dashed; }
+button.led.in:active { transform: scale(.92); }
+.sig-note { color: var(--faint); font-size: 10.5px; margin: 4px 0 2px; }
+.kv.warn b { color: var(--stop); }
+@media (pointer: coarse) { button.led.in { width: 26px; height: 26px; } }
+
+/* sandbox: cell switch */
+.seg { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 10px; }
+.seg-b { min-height: 40px; padding: 8px 14px; background: var(--plate); color: var(--ink, #d6dde4); border: 1px solid var(--edge); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%); font: inherit; cursor: pointer; }
+.seg-b.on { background: var(--fanuc); color: #15181c; border-color: var(--fanuc); font-weight: 600; }
+.row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
