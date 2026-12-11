@@ -18,17 +18,17 @@ Vite + React 19 + TypeScript, vite-plugin-pwa, vitest. Шрифты Golos Text �
   - `pendant.ts` - пульт как машина состояний: `press`/`release` клавиш, экраны (HINTS, SELECT, EDIT, DATA, PR_DETAIL, POSITION, ALARM, IO, FRAMES, FRAME_DETAIL, MASTER, USER), MENU, FCTN, выбор UTOOL/UFRAME, ввод чисел, `view()` отдаёт всё, что рисует интерфейс.
   - `alarms.ts` - коды Alarm (SRVO, MOTN, INTP, TPIF, SYST), текст на русском: что случилось и что делать.
   - `safety.ts` - Deadman (3 положения), Not-Halt, Schutztür, ограничение 250 мм/с в T1.
-- `src/sim/` - ячейки (шаг 2): Band, Lichtschranke, Vakuumgreifer, Palette, ограждение, партнёр-SPS. Чистый TS.
-- `src/content/` - чистые данные: ячейки и миры. У каждого шага урока и испытания `check` и `solution`. `content.test.ts` проверяет решения.
-- `src/game/` - правила игры: проверка, подсказки лесенкой, прогресс и ранги, миры (`worlds.ts`), ежедневная миссия.
-- `src/ui/` - только веб. При переезде на Expo переписывается только эта папка.
+- `src/sim/` - ячейки. Чистый TS. `cell.ts`: `Cell` склеивает контроллер и окружение (пол, Schutzzaun, Schutztür, Tisch, Säule как боксы), рука и Greifer как цепочка сфер для `Env.penetration`, маркеры-цели. Учебная ячейка `training`. Дальше: Band, Lichtschranke, Vakuumgreifer, Palette, партнёр-SPS.
+- `src/content/` - миры `world1.ts`, `world2.ts`... Шаг урока: текст, quiz или задание с `check(ctx)` (true или что ещё не так) и `solution` (список `Act`: нажатия, Deadman, ключ, Jog до условия). `setup` готовит ячейку. Урок идёт подряд: шаги продолжают состояние. `content.test.ts`: до решения проверка не проходит, после проходит, в T1 нет превышения 250 мм/с.
+- `src/game/` - `run.ts` (контекст, выполнение решений, текст шагов), `hints.ts` (лесенка подсказок), `progress.ts` (прогресс, ранги, звёзды, серия, ежедневная миссия без повторов и только по пройденному), `worlds.ts`, `lookup.ts`.
+- `src/ui/` - только веб. `scenes/RobotScene.tsx` (three.js, OrbitControls, двойной тап, кнопки + - и весь вид), `Pendant.tsx` (пульт, мультитач через pointer capture, клавиатура ПК), `Workbench.tsx` (ПК: сцена и текст слева, пульт справа; телефон: выдвижная панель снизу), `SignalPanel.tsx`, экраны. Стиль свой, не из SPS: графитовые пластины со срезанным углом, жёлтый FANUC, светодиоды, сетка-чертёж. При переезде на Expo переписывается только эта папка.
 
 Не тянуть DOM, React или браузерные API в engine, sim, content и game.
 
 ## Порядок работы
 
-1. Каркас PWA, движок робота (кинематика, J/L, frames) и пульт как машина состояний, с тестами. Готово. Прототип на `#/lab`.
-2. Сцена робота (three.js) с анимацией и пульт на экране. Миры 1-2.
+1. Каркас PWA, движок робота (кинематика, J/L, frames) и пульт как машина состояний, с тестами. Готово.
+2. Сцена робота (three.js) с анимацией и пульт на экране. Миры 1-2. Готово. Свободная ячейка на `#/sandbox`.
 3. Редактор программ TP на пульте (INST, Point, TOUCHUP, EDCMD), выполнение по строке и непрерывно.
 4. Миры 3-9.
 5. Мир 10: ячейка LINEx как на работе. Перед этим спросить у пользователя детали ячейки и модель Palettierroboter.
