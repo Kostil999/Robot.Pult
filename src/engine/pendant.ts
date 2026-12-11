@@ -3,7 +3,8 @@
 
 import { alarmDef } from './alarms'
 import type { Controller, Override } from './controller'
-import { type IoKind, type Instr, type Program, type Term, isMotion, newProgram, nextPointNumber, programText, validProgramName } from './tp'
+import { EDCMD, type Field, INST_MENU, fieldRanges, fieldsOf, renumber } from './editor'
+import { type IoKind, type Instr, type Program, type Term, cloneProgram, instrText, isMotion, newProgram, nextPointNumber, programText, validProgramName } from './tp'
 
 export type JogKey = 'J1+' | 'J1-' | 'J2+' | 'J2-' | 'J3+' | 'J3-' | 'J4+' | 'J4-' | 'J5+' | 'J5-' | 'J6+' | 'J6-'
 export type Key =
@@ -28,6 +29,8 @@ export interface Row {
   run?: boolean
   /** dim text (headers, [End]) */
   dim?: boolean
+  /** EDIT: the field under the cursor, as a [start, end) range in text */
+  field?: [number, number]
 }
 
 export interface Popup { title: string; items: string[]; cursor: number }
@@ -46,11 +49,13 @@ export interface PendantView {
   prompt: string
   fkeys: [string, string, string, string, string]
   popup?: Popup
+  /** number or text entry in progress; text = the UI should offer a keyboard */
+  input?: { label: string; buf: string; text: boolean }
   /** Russian explanation of an alarm, shown by the trainer next to the pendant */
   help?: { code: string; text: string; what: string; todo: string }
 }
 
-type PopupKind = 'MENU' | 'FCTN' | 'TYPE' | 'FRAMESEL' | 'DEFMOTION' | 'CONFIRM'
+type PopupKind = 'MENU' | 'FCTN' | 'TYPE' | 'FRAMESEL' | 'DEFMOTION' | 'CONFIRM' | 'INST' | 'EDCMD' | 'CHOICE'
 
 interface PopupState extends Popup {
   kind: PopupKind
@@ -63,6 +68,8 @@ interface Input {
   buf: string
   /** numbers or text */
   text?: boolean
+  /** text is upper case only (program names) */
+  upper?: boolean
   apply: (s: string) => void
 }
 
@@ -99,6 +106,8 @@ export class Pendant {
   frameType: 'TOOL' | 'USER' = 'TOOL'
   /** register or frame number open in a detail screen */
   detail = 1
+  /** PR_DETAIL shows a position register or a point P[] of the selected program */
+  detailOf: 'PR' | 'P' = 'PR'
   /** default motion for SHIFT+POINT */
   defMotion = 0
   /** Disable FWD/BWD from FCTN */
@@ -106,6 +115,12 @@ export class Pendant {
   /** DISP: two windows (the UI decides how) */
   split = false
   helpOpen = false
+  /** EDIT: field under the cursor on the line, -1 = line number */
+  field = -1
+  /** EDCMD Copy/Paste buffer */
+  clip: Instr[] = []
+  /** EDCMD Undo: copies of the program before each change */
+  private undoStack: Program[] = []
   /** keys currently held (for jog keys and SHIFT) */
   private held = new Set<Key>()
 
@@ -144,7 +159,12 @@ export class Pendant {
 
   /** text typed on the on-screen keyboard (program names, comments) */
   typeText(s: string) {
-    if (this.input?.text) this.input.buf = (this.input.buf + s.toUpperCase()).slice(0, 36)
+    if (this.input?.text) this.input.buf = (this.input.buf + (this.input.upper ? s.toUpperCase() : s)).slice(0, 36)
+  }
+
+  /** the whole text of the entry, from a phone keyboard field */
+  setText(s: string) {
+    if (this.input?.text) this.input.buf = (this.input.upper ? s.toUpperCase() : s).slice(0, 36)
   }
 
   private jog(k: JogKey) {
@@ -194,7 +214,9 @@ export class Pendant {
         return
       case 'UP': this.moveCursor(-1); return
       case 'DOWN': this.moveCursor(1); return
-      case 'LEFT': case 'RIGHT': return
+      case 'LEFT': case 'RIGHT':
+        if (this.screen === 'EDIT') this.moveField(k === 'LEFT' ? -1 : 1)
+        return
       case 'ITEM': this.startInput('Введите номер:', s => this.setCursor(Number(s) - 1)); return
       case 'ENTER': this.enter(); return
       case 'BACKSPACE': return
@@ -254,6 +276,7 @@ export class Pendant {
   private moveCursor(d: number) {
     // SHIFT + arrow jumps a page
     this.setCursor(this.cur() + d * (this.c.shift ? 8 : 1))
+    if (this.screen === 'EDIT') this.field = Math.min(this.field, this.lineFields().length - 1)
   }
 
   prog(): Program | undefined { return this.c.programs[this.c.selected] }
@@ -340,8 +363,8 @@ export class Pendant {
     }
   }
 
-  private startInput(label: string, apply: (s: string) => void, text = false, first = '') {
-    this.input = { label, buf: first, apply, text }
+  private startInput(label: string, apply: (s: string) => void, text = false, first = '', upper = false) {
+    this.input = { label, buf: first, apply, text, upper }
   }
 
   private inputKey(k: Key) {
@@ -354,6 +377,7 @@ export class Pendant {
     if (k === 'PREV') { this.input = null; return }
     if (k === 'BACKSPACE') { inp.buf = inp.buf.slice(0, -1); return }
     if (/^[0-9.\-]$/.test(k)) inp.buf += k
+    else if (inp.text && k === ',') inp.buf += k
   }
 
   private digit(k: Key) {
@@ -373,9 +397,12 @@ export class Pendant {
         this.startInput('Значение:', s => this.setFrameElement(row, Number(s)), false, k)
         return
       }
-      case 'EDIT':
-        this.startInput('Номер строки:', s => this.setCursor(Number(s) - 1), false, k)
+      case 'EDIT': {
+        const f = this.lineFields()[this.field]
+        if (f?.kind === 'num') this.editField(f, k)
+        else this.startInput('Номер строки:', s => this.setCursor(Number(s) - 1), false, k)
         return
+      }
     }
   }
 
@@ -386,7 +413,7 @@ export class Pendant {
   private fpages(): string[][] {
     switch (this.screen) {
       case 'SELECT': return [['[TYPE]', 'CREATE', 'DELETE', 'MONITOR', '[ATTR]'], ['COPY', 'DETAIL', 'LOAD', 'SAVE AS', 'PRINT']]
-      case 'EDIT': return [['POINT', '', '', '[CHOICE]', 'TOUCHUP'], ['[INST]', '[EDCMD]', '', '', '']]
+      case 'EDIT': return [['POINT', '', '', '[CHOICE]', 'TOUCHUP'], ['[INST]', '[EDCMD]', 'POSITION', '', '']]
       case 'DATA': return this.dataType === 'R'
         ? [['[TYPE]', '', '', '', '']]
         : [['[TYPE]', 'MOVE_TO', 'RECORD', 'POSITION', 'CLEAR']]
@@ -408,7 +435,7 @@ export class Pendant {
     switch (this.screen) {
       case 'SELECT': {
         if (label === 'CREATE') {
-          this.startInput('Program Name:', s => this.createProgram(s), true)
+          this.startInput('Program Name:', s => this.createProgram(s), true, '', true)
         } else if (label === 'DELETE') {
           const p = this.programList()[row]
           if (!p) return
@@ -428,7 +455,20 @@ export class Pendant {
         } else if (label === 'TOUCHUP') {
           if (c.shift) this.touchup()
           else this.message = 'TOUCHUP: держите SHIFT'
-        } else if (label) this.message = `${label}: будет в редакторе программ (шаг 3)`
+        } else if (label === '[CHOICE]') {
+          const f = this.lineFields()[this.field]
+          if (f?.choices) this.openChoice(f)
+          else this.message = 'Здесь нет выбора: поставьте курсор на поле (стрелки влево и вправо)'
+        } else if (label === '[INST]') this.openInst()
+        else if (label === '[EDCMD]') this.openEdcmd()
+        else if (label === 'POSITION') {
+          const p = this.prog()
+          const l = p?.lines[row]
+          if (!p || !isMotion(l)) { this.message = 'POSITION: курсор на строку движения'; return }
+          if (l.pos.k === 'PR') { this.detailOf = 'PR'; this.detail = l.pos.n; this.go('PR_DETAIL'); return }
+          if (!p.points[l.pos.n]?.pos) { this.message = `P[${l.pos.n}] не записана: SHIFT+TOUCHUP`; return }
+          this.detailOf = 'P'; this.detail = l.pos.n; this.cursor.PR_DETAIL = 0; this.go('PR_DETAIL')
+        }
         return
       }
       case 'DATA': {
@@ -444,6 +484,7 @@ export class Pendant {
         } else if (label === 'POSITION') {
           this.detail = row + 1
           if (!c.PR[this.detail]) c.PR[this.detail] = { kind: 'cart', pose: { x: 0, y: 0, z: 0, w: 0, p: 0, r: 0 }, cfg: 'N U T, 0, 0, 0', uf: c.uf, ut: c.ut }
+          this.detailOf = 'PR'
           this.go('PR_DETAIL')
         } else if (label === 'CLEAR') {
           this.confirm = { text: `Clear PR[${row + 1}]?`, yes: () => { c.PR[row + 1] = null } }
@@ -453,6 +494,7 @@ export class Pendant {
       case 'PR_DETAIL': {
         if (label === 'DONE') this.back()
         else if (label === '[REPRE]') {
+          if (this.detailOf === 'P') { this.message = 'REPRE для P[] в этом тренажёре нет'; return }
           const pr = c.PR[this.detail]
           this.popup = {
             kind: 'TYPE', title: 'REPRE', items: ['1 Cartesian', '2 Joint'], cursor: pr?.kind === 'joint' ? 1 : 0,
@@ -560,6 +602,14 @@ export class Pendant {
         return
       }
       case 'FRAMES': this.detail = row + 1; this.go('FRAME_DETAIL'); return
+      case 'EDIT': {
+        const f = this.lineFields()[this.field]
+        if (!f) { this.setCursor(row + 1); this.field = -1; return }
+        if (f.kind === 'num') this.editField(f, '')
+        else if (f.kind === 'text') this.editField(f, '')
+        else this.openChoice(f)
+        return
+      }
       case 'DATA':
         if (this.dataType === 'PR') { this.detail = row + 1; this.fkey(4) }
         return
@@ -579,6 +629,158 @@ export class Pendant {
   }
 
   // =====================================================================
+  // EDIT: fields, INST, EDCMD
+  // =====================================================================
+
+  private progNames(): string[] {
+    return this.programList().map(p => p.name).filter(n => n !== this.c.selected)
+  }
+
+  /** editable fields of the cursor line */
+  lineFields(): Field[] {
+    const p = this.prog()
+    const l = p?.lines[this.cur()]
+    return l ? fieldsOf(l, this.progNames()) : []
+  }
+
+  private moveField(d: number) {
+    const n = this.lineFields().length
+    this.field = Math.max(-1, Math.min(n - 1, this.field + d))
+  }
+
+  /** program changes are allowed only while it does not run; keeps a copy for Undo */
+  private beginEdit(): Program | null {
+    const p = this.prog()
+    if (!p) return null
+    if (this.c.task.status === 'RUNNING') { this.message = 'Программа выполняется: сначала HOLD или ABORT'; return null }
+    if (!this.c.tpEnabled) { this.message = 'TPIF-104 Teach Pendant is disabled: включите TP'; return null }
+    this.undoStack.push(cloneProgram(p))
+    if (this.undoStack.length > 30) this.undoStack.shift()
+    return p
+  }
+
+  private editField(f: Field, first: string) {
+    if (f.kind === 'text') {
+      const cur = f.show === '!' || f.show === 'MESSAGE[' ? '' : f.show
+      this.startInput('Текст:', s => { if (this.beginEdit()) f.set(s) }, true, first || cur)
+      return
+    }
+    this.startInput('Значение:', s => {
+      const v = Number(s)
+      if (!Number.isFinite(v)) return
+      if (this.beginEdit()) f.set(v)
+    }, false, first)
+  }
+
+  private openChoice(f: Field) {
+    const items = f.choices ?? []
+    if (!items.length) { this.message = 'Выбирать не из чего (нет других программ)'; return }
+    this.popup = {
+      kind: 'CHOICE', title: 'CHOICE', items: items.map((it, i) => `${(i + 1) % 10} ${it}`), cursor: Math.max(0, f.current ?? 0),
+      onPick: i => {
+        this.popup = null
+        if (this.beginEdit()) f.set(i)
+        this.field = Math.min(this.field, this.lineFields().length - 1)
+      }
+    }
+  }
+
+  private openInst() {
+    this.popup = {
+      kind: 'INST', title: 'Instruction', items: INST_MENU.map((g, i) => `${i + 1} ${g.label}`), cursor: 0,
+      onPick: i => {
+        const g = INST_MENU[i]
+        this.popup = {
+          kind: 'INST', title: g.label, items: g.items.map((it, j) => `${j + 1} ${it.label}`), cursor: 0,
+          onPick: j => { this.popup = null; this.insertInstr(g.items[j].make(this.progNames())) }
+        }
+      }
+    }
+  }
+
+  /** INST: on an empty line the instruction takes its place, otherwise it goes in above the cursor line; on [End] it is added at the end */
+  insertInstr(ins: Instr) {
+    const p = this.beginEdit()
+    if (!p) return
+    const at = this.cur()
+    if (p.lines[at]?.t === 'EMPTY') p.lines[at] = ins
+    else p.lines.splice(at, 0, ins)
+    this.cursor.EDIT = at
+    this.field = fieldsOf(ins, this.progNames()).length ? 0 : -1
+    this.message = ''
+  }
+
+  private openEdcmd() {
+    this.popup = {
+      kind: 'EDCMD', title: 'EDCMD', items: [...EDCMD], cursor: 0,
+      onPick: i => {
+        this.popup = null
+        switch (i) {
+          case 0: this.startInput('Сколько пустых строк вставить:', s => this.insertLines(Number(s))); return
+          case 1: this.confirm = { text: 'Delete line(s)?', yes: () => this.deleteLines(1) }; return
+          case 2: this.popup = {
+            kind: 'EDCMD', title: 'Copy/Paste', items: ['1 COPY строку', '2 PASTE над курсором'], cursor: 0,
+            onPick: j => { this.popup = null; if (j === 0) this.copyLine(); else this.pasteLines() }
+          }; return
+          case 3: { const p = this.beginEdit(); if (p) { renumber(p); this.message = 'Точки перенумерованы' } return }
+          case 4: this.undo(); return
+        }
+      }
+    }
+  }
+
+  insertLines(n: number) {
+    if (!Number.isFinite(n) || n < 1) return
+    const p = this.beginEdit()
+    if (!p) return
+    const at = this.cur()
+    p.lines.splice(at, 0, ...Array.from({ length: Math.min(99, Math.round(n)) }, () => ({ t: 'EMPTY' }) as Instr))
+    this.field = -1
+  }
+
+  deleteLines(n: number) {
+    const p = this.prog()
+    const at = this.cur()
+    if (!p || at >= p.lines.length) { this.message = '[End] удалить нельзя'; return }
+    if (!this.beginEdit()) return
+    p.lines.splice(at, n)
+    // points no longer used by any line go away, like on the pendant
+    const used = new Set(p.lines.flatMap(l => (l.t === 'MOVE' && l.pos.k === 'P' ? [l.pos.n] : [])))
+    for (const k of Object.keys(p.points)) if (!used.has(Number(k))) delete p.points[Number(k)]
+    this.setCursor(at)
+    this.field = -1
+  }
+
+  copyLine() {
+    const p = this.prog()
+    const l = p?.lines[this.cur()]
+    if (!l) { this.message = 'Курсор на [End]: копировать нечего'; return }
+    this.clip = [JSON.parse(JSON.stringify(l)) as Instr]
+    this.message = `Скопирована строка ${this.cur() + 1}`
+  }
+
+  pasteLines() {
+    if (!this.clip.length) { this.message = 'Сначала COPY'; return }
+    const p = this.beginEdit()
+    if (!p) return
+    const at = this.cur()
+    const lines = this.clip.map(l => JSON.parse(JSON.stringify(l)) as Instr)
+    // a pasted motion line keeps its point number, like PASTE LOGIC on the pendant
+    p.lines.splice(at, 0, ...lines)
+    this.message = 'Вставлено'
+  }
+
+  undo() {
+    const prev = this.undoStack.pop()
+    if (!prev || prev.name !== this.c.selected) { this.message = 'Отменять нечего'; this.undoStack = []; return }
+    if (this.c.task.status === 'RUNNING') { this.message = 'Программа выполняется'; this.undoStack.push(prev); return }
+    this.c.programs[prev.name] = prev
+    this.setCursor(this.cur())
+    this.field = -1
+    this.message = 'Undo'
+  }
+
+  // =====================================================================
   // EDIT: points and touchup
   // =====================================================================
 
@@ -587,7 +789,7 @@ export class Pendant {
     const c = this.c
     const p = this.prog()
     if (!p) return
-    if (c.task.status === 'RUNNING') { this.message = 'Программа выполняется'; return }
+    if (!this.beginEdit()) return
     const d = DEFAULT_MOTIONS[defIdx]
     const n = nextPointNumber(p)
     p.points[n] = { pos: c.currentCart() }
@@ -607,6 +809,7 @@ export class Pendant {
     const p = this.prog()
     const l = p?.lines[this.cur()]
     if (!p || !isMotion(l)) { this.message = 'TOUCHUP только на строке движения'; return }
+    if (!this.beginEdit()) return
     if (l.pos.k === 'P') {
       p.points[l.pos.n] = { ...p.points[l.pos.n], pos: c.currentCart() }
       this.message = `Position has been recorded to P[${l.pos.n}].`
@@ -631,9 +834,13 @@ export class Pendant {
     else this.message = c.lastWarn ? `${c.lastWarn.code} ${c.lastWarn.text}${c.lastWarn.detail ? ': ' + c.lastWarn.detail : ''}` : ''
   }
 
+  private detailPos() {
+    return this.detailOf === 'P' ? this.prog()?.points[this.detail]?.pos ?? null : this.c.PR[this.detail]
+  }
   private setPrElement(row: number, v: number) {
     if (!Number.isFinite(v)) return
-    const pr = this.c.PR[this.detail]
+    if (this.detailOf === 'P' && !this.beginEdit()) return
+    const pr = this.detailPos()
     if (!pr) return
     if (pr.kind === 'joint') pr.j[row] = v
     else pr.pose[(['x', 'y', 'z', 'w', 'p', 'r'] as const)[row]] = v
@@ -680,6 +887,7 @@ export class Pendant {
       title, titleRight, rows, prompt,
       fkeys: fk.map((s, i) => (i === 4 && nextMark && !s ? '>' : s)) as PendantView['fkeys'],
       popup: this.popup ? { title: this.popup.title, items: this.popup.items, cursor: this.popup.cursor } : undefined,
+      input: this.input ? { label: this.input.label, buf: this.input.buf, text: !!this.input.text } : undefined,
       help: def ? { code: def.code, text: def.text, what: def.what, todo: def.todo } : undefined
     }
   }
@@ -715,7 +923,14 @@ export class Pendant {
         const text = programText(p, { prComment: n => c.prComment[n] || undefined, rComment: n => c.rComment[n] || undefined })
         const top = c.current
         const runLine = top && top.prog === p.name && c.task.status !== 'ABORTED' ? top.line : -1
-        const rows = text.map((t, i) => ({ text: t, run: i === runLine, dim: i === p.lines.length }))
+        const rows: Row[] = text.map((t, i) => ({ text: t, run: i === runLine, dim: i === p.lines.length }))
+        const l = p.lines[cur]
+        if (l && this.field >= 0) {
+          const ctx = { prComment: (n: number) => c.prComment[n] || undefined, rComment: (n: number) => c.rComment[n] || undefined }
+          const r = fieldRanges(instrText(l, p, ctx), fieldsOf(l, this.progNames()))[this.field]
+          const off = rows[cur].text.indexOf(':  ') + 3
+          if (r) rows[cur].field = [r[0] + off, Math.max(r[1], r[0] + 1) + off]
+        }
         return { title: p.name, titleRight: `${Math.min(cur + 1, p.lines.length + 1)}/${p.lines.length + 1}`, rows: mark(rows) }
       }
       case 'DATA': {
@@ -727,11 +942,11 @@ export class Pendant {
         return { title: 'DATA Position Reg', titleRight: '', rows: mark(rows) }
       }
       case 'PR_DETAIL': {
-        const pr = c.PR[this.detail]
+        const pr = this.detailPos()
         const rows: Row[] = !pr ? [] : pr.kind === 'joint'
           ? pr.j.map((v, i) => ({ text: `J${i + 1} ${f3(v)} deg` }))
           : (['X', 'Y', 'Z', 'W', 'P', 'R'] as const).map((k, i) => ({ text: `${k} ${f3([pr.pose.x, pr.pose.y, pr.pose.z, pr.pose.w, pr.pose.p, pr.pose.r][i])} ${i < 3 ? 'mm' : 'deg'}` }))
-        return { title: `Position Detail PR[${this.detail}]`, titleRight: pr?.kind === 'cart' ? `UF:F UT:F  ${pr.cfg}` : 'JOINT', rows: mark(rows) }
+        return { title: `Position Detail ${this.detailOf}[${this.detail}]`, titleRight: pr ? `UF:${pr.uf} UT:${pr.ut}  ${pr.kind === 'cart' ? pr.cfg : 'JOINT'}` : '', rows: mark(rows) }
       }
       case 'POSITION': {
         let rows: Row[]

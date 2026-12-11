@@ -352,3 +352,9 @@ code, .mono { font-family: var(--mono); -webkit-text-size-adjust: none; }
 .deadman .chip.on { background: var(--go); border-color: var(--go); color: #052; }
 .chip.bad.on, .chip.on.bad, .chip.estop.on { background: var(--stop); border-color: var(--stop); color: #fff; }
 .chip.key { font-family: var(--mono); font-weight: 800; }
+
+/* TP editor: field under the cursor and text entry */
+.row .fld { background: #121417; color: #ffd23f; border-radius: 2px; outline: 1px solid #121417; }
+.tp-text { display: flex; gap: 6px; margin: 6px 0; }
+.tp-text input { flex: 1; min-width: 0; font-size: 16px; -webkit-text-size-adjust: none; padding: 8px 10px; background: #f3f5f7; color: #121417; border: 2px solid var(--fanuc); border-radius: 4px; }
+.tp-text .pk { min-width: 72px; }

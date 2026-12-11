@@ -58,7 +58,9 @@ export function TpScreen({ v, lines = 10 }: { v: PendantView; lines?: number }) 
       <div className="ttl"><span>{v.title}</span><span>{v.titleRight}</span></div>
       <div className="rows" style={{ minHeight: `${lines * 1.5}em` }}>
         {visible(v.rows, lines).map((r, i) => (
-          <div key={i} className={`row${r.cur ? ' cur' : ''}${r.run ? ' run' : ''}${r.dim ? ' dim' : ''}`}>{r.text || ' '}</div>
+          <div key={i} className={`row${r.cur ? ' cur' : ''}${r.run ? ' run' : ''}${r.dim ? ' dim' : ''}`}>
+            {r.field ? <>{r.text.slice(0, r.field[0])}<span className="fld">{r.text.slice(r.field[0], r.field[1]) || ' '}</span>{r.text.slice(r.field[1])}</> : r.text || ' '}
+          </div>
         ))}
       </div>
       {v.popup && (
@@ -106,6 +108,18 @@ export function PendantPanel({ c, tp, cell, compact }: PendantProps) {
       </div>
 
       <TpScreen v={v} lines={compact ? 8 : 11} />
+      {v.input?.text && (
+        <form className="tp-text" onSubmit={e => { e.preventDefault(); tp.tap('ENTER') }}>
+          <input
+            className="mono" autoFocus value={v.input.buf} maxLength={36} enterKeyHint="done"
+            autoCapitalize="off" autoCorrect="off" spellCheck={false}
+            aria-label={v.input.label}
+            onChange={e => tp.setText(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Escape') tp.tap('PREV') }}
+          />
+          <button type="submit" className="pk">ENTER</button>
+        </form>
+      )}
 
       <div className="fkeys">
         {(['F1', 'F2', 'F3', 'F4', 'F5'] as Key[]).map((k, i) => <K key={k} k={k} tp={tp} label={v.fkeys[i] || k} cls="fkey" />)}
@@ -176,7 +190,7 @@ export function usePendantKeyboard(c: Controller, tp: TP, enabled = true) {
   const held = useRef(new Set<string>())
   useEffect(() => {
     if (!enabled) return
-    const typing = () => tp.view().prompt.startsWith('Program Name')
+    const typing = () => !!tp.view().input?.text
     const down = (e: KeyboardEvent) => {
       if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) return
       if (e.repeat) { if (e.code === 'Space' || JOG_CODES[e.code] || e.key === 'F5') e.preventDefault(); return }
@@ -185,7 +199,7 @@ export function usePendantKeyboard(c: Controller, tp: TP, enabled = true) {
       if (e.shiftKey && JOG_CODES[e.code]) { e.preventDefault(); held.current.add(e.code); tp.press(JOG_CODES[e.code]); return }
       if (e.shiftKey && e.key === 'Enter') { e.preventDefault(); tp.tap('FWD'); return }
       if (e.shiftKey && e.key === 'Backspace') { e.preventDefault(); tp.tap('BWD'); return }
-      if (typing() && /^[a-zA-Z_]$/.test(e.key)) { tp.typeText(e.key); return }
+      if (typing() && e.key.length === 1 && !e.ctrlKey && !e.metaKey) { e.preventDefault(); tp.typeText(e.key); return }
       const k = KEYMAP[e.key] ?? (/^[0-9.\-,]$/.test(e.key) ? (e.key === '-' && !typing() && !tp.view().prompt.includes(':') ? 'OVR-' : e.key) as Key : undefined)
         ?? (e.code === 'KeyR' ? 'RESET' : e.code === 'KeyH' ? 'HOLD' : LETTER_KEYS[e.code])
       if (k && !e.metaKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); tp.tap(k) }
