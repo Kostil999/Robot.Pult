@@ -168,7 +168,7 @@ export class Devices {
   slotsFilled(pid: string): number {
     const p = this.def.palettes?.find(x => x.id === pid)
     if (!p) return 0
-    const parts = this.onPalette(pid)
+    const parts = this.onPalette(pid).filter(x => !x.sheet)
     let n = 0
     for (let l = 0; l < p.layers; l++) {
       for (let i = 0; i < p.cols * p.rows; i++) {
@@ -202,7 +202,8 @@ export class Devices {
       // grab when fully closed / vacuum built up
       if (!st.held && st.grip >= 1 && (before < 1 || g.type === 'vacuum')) {
         const tp = t.p
-        const cand = st.parts.find(p => p.state !== 'held' &&
+        // the top one of a stack
+        const cand = st.parts.filter(p => p.state !== 'held').sort((a, b) => b.pos[2] - a.pos[2]).find(p =>
           Math.hypot(p.pos[0] - tp[0], p.pos[1] - tp[1]) < (g.type === 'vacuum' ? 40 : 20) &&
           tp[2] - (p.pos[2] + p.size[2]) < (g.type === 'vacuum' ? 5 : -p.size[2] * 0.2 + 25) &&
           tp[2] - (p.pos[2] + p.size[2]) > -(g.type === 'vacuum' ? 15 : p.size[2] * 0.8))

@@ -693,7 +693,7 @@ export class Pendant {
       kind: 'CHOICE', title: 'CHOICE', items: items.map((it, i) => `${(i + 1) % 10} ${it}`), cursor: Math.max(0, f.current ?? 0),
       onPick: i => {
         this.popup = null
-        if (this.beginEdit()) f.set(i)
+        if (this.beginEdit()) (f.pick ?? f.set)(i)
         this.field = Math.min(this.field, this.lineFields().length - 1)
       }
     }

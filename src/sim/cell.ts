@@ -145,18 +145,21 @@ export class Cell implements Env {
     return this.def.gripper ? compose(ch.flange, poseToXform(this.def.gripper)) : ch.flange
   }
 
-  /** height of the surface under a point: floor, tables, band, palettes and parts */
+  /** height of the surface under a part (its footprint) or a point: floor, tables, band, palettes and parts */
   support(at: Vec3, self?: Part): number {
     let z = 0
-    const inXY = (min: Vec3, max: Vec3) => at[0] >= min[0] && at[0] <= max[0] && at[1] >= min[1] && at[1] <= max[1]
+    const hx = self ? self.size[0] / 2 - 1 : 0, hy = self ? self.size[1] / 2 - 1 : 0
+    const over = (min: Vec3, max: Vec3) => at[0] + hx >= min[0] && at[0] - hx <= max[0] && at[1] + hy >= min[1] && at[1] - hy <= max[1]
     for (const b of this.def.boxes) {
       if (b.kind === 'fence' || b.kind === 'door' || b.kind === 'post') continue
-      if (inXY(b.min, b.max) && b.max[2] <= at[2] + 1) z = Math.max(z, b.max[2])
+      if (over(b.min, b.max) && b.max[2] <= at[2] + 1) z = Math.max(z, b.max[2])
     }
     for (const p of this.dev.st.parts) {
       if (p === self || p.state === 'held') continue
-      const hx = p.size[0] / 2, hy = p.size[1] / 2
-      if (Math.abs(at[0] - p.pos[0]) < hx && Math.abs(at[1] - p.pos[1]) < hy && p.pos[2] + p.size[2] <= at[2] + 1) z = Math.max(z, p.pos[2] + p.size[2])
+      const min: Vec3 = [p.pos[0] - p.size[0] / 2, p.pos[1] - p.size[1] / 2, 0]
+      const max: Vec3 = [p.pos[0] + p.size[0] / 2, p.pos[1] + p.size[1] / 2, 0]
+      const top = p.pos[2] + p.size[2]
+      if (over(min, max) && top <= at[2] + 1) z = Math.max(z, top)
     }
     return z
   }
@@ -225,7 +228,9 @@ export const LINE_CELL: CellDef = {
     grip: { type: 'vacuum', doOn: 1, diPart: 1, time: 200 },
     band: { from: [100, -850, 700], to: [1200, -850, 700], width: 400, speed: 200, ls: { at: 150, di: 2 }, feed: { every: 2500, count: 0, size: [280, 280, 200] } },
     palettes: [{ id: 'pal', name: 'Palette', origin: [800, 600, 150], cols: 2, rows: 2, layers: 2, pitch: [300, 300], layerH: 200, sheetH: 5, sps: { diFull: 5, doDone: 5, diPresent: 6 } }],
-    sps: { diPartReady: 3, doTaken: 3 }
+    sps: { diPartReady: 3, doTaken: 3 },
+    // a stack of Zwischenlagen in the Magazin
+    parts: Array.from({ length: 10 }, (_, i) => ({ pos: [-100, 1300, 300 + i * 5] as Vec3, size: [560, 560, 5] as Vec3, rz: 0, sheet: true }))
   }
 }
 

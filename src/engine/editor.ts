@@ -13,6 +13,8 @@ export interface Field {
   /** current choice index */
   current?: number
   set: (v: number | string) => void
+  /** a choice picked from the list (when it differs from typing a value into the field) */
+  pick?: (i: number) => void
 }
 
 const OPERAND_KINDS = ['Constant', 'R[ ]', 'DI[ ]', 'DO[ ]', 'RI[ ]', 'RO[ ]', 'UI[ ]', 'UO[ ]', 'TIMER[ ]', 'ON', 'OFF'] as const
@@ -58,9 +60,9 @@ function operandFields(get: () => Operand, put: (o: Operand) => void): Field[] {
     set: v => put(operandOfKind(Number(v)))
   })
   if (o.k === 'num') {
-    // a constant: the same text is also a number field
-    out[0] = { ...out[0], kind: 'num', set: v => (typeof v === 'number' || /^-?[0-9.]+$/.test(String(v)) ? put({ k: 'num', v: Number(v) }) : undefined) }
-    out[0].choices = [...OPERAND_KINDS]
+    // a constant: typing changes the number, the choice list changes the kind
+    const pick = out[0].set
+    out[0] = { ...out[0], kind: 'num', set: v => { if (Number.isFinite(Number(v))) put({ k: 'num', v: Number(v) }) }, pick: i => pick(i) }
   }
   if (o.k === 'R' || o.k === 'io' || o.k === 'TIMER') out.push({ show: String(o.n), kind: 'num', set: v => put({ ...o, n: int(v) } as Operand) })
   return out
