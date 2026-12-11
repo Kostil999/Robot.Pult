@@ -833,7 +833,15 @@ export class Pendant {
     }
   }
 
+  /** the EDIT cursor follows the line of the running or paused program (moving the cursor moves that line too) */
+  private follow() {
+    const c = this.c
+    const top = c.current
+    if (top && top.prog === c.selected && c.task.status !== 'ABORTED') this.cursor.EDIT = top.line
+  }
+
   private fwd() {
+    this.follow()
     const c = this.c
     if (this.fwdDisabled) { this.message = 'FWD/BWD отключены (FCTN)'; return }
     if (c.task.status === 'RUNNING') return
@@ -900,9 +908,8 @@ export class Pendant {
 
   view(): PendantView {
     const c = this.c
-    // while the program runs, the EDIT cursor follows the executing line
+    this.follow()
     const top = c.current
-    if (this.screen === 'EDIT' && top && top.prog === c.selected && c.task.status === 'RUNNING') this.cursor.EDIT = top.line
     const { title, titleRight, rows } = this.screenRows()
     const st = c.task.status
     const a = c.alarms[0]
