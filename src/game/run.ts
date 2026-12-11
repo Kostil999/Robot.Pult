@@ -49,6 +49,7 @@ export function actText(a: Act): string {
     case 'input': return a.say ?? `Включи вход ${a.io}[${a.n}] = ${a.on ? 'ON' : 'OFF'} (нажми его на панели сигналов)`
     case 'program': return a.say ?? `Программа ${a.prog.name}:\n${programText(a.prog).join('\n')}`
     case 'text': return `Впиши текст: ${a.text}`
+    case 'battery': return 'Замени батареи робота (при включённом шкафу), кнопка Заменить батареи'
   }
 }
 
@@ -68,6 +69,7 @@ export function actKeys(acts: Act[]): string[] {
     else if (a.a === 'jogTo') { s.add('COORD'); s.add('SHIFT'); s.add('X Y Z') }
     else if (a.a === 'fwd') { s.add('SHIFT'); s.add(a.bwd ? 'BWD' : 'FWD') }
     else if (a.a === 'input') s.add(`${a.io}[${a.n}]`)
+    else if (a.a === 'battery') s.add('батареи')
     else if (a.a === 'program') { s.add('EDIT'); s.add('[INST]'); s.add('POINT') }
   }
   return [...s]
@@ -166,6 +168,7 @@ export function* actSteps(x: Ctx, a: Act): Generator<void, void, void> {
       return
     }
     case 'text': tp.setText(a.text); return
+    case 'battery': c.replaceBatteries(); return
   }
 }
 

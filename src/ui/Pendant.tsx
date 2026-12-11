@@ -166,6 +166,7 @@ export function PendantPanel({ c, tp, cell, compact }: PendantProps) {
         ))}
         <button className={`chip estop${c.estopCabinet ? ' on' : ''}`} onClick={() => { c.estopCabinet = !c.estopCabinet }}>Not-Halt</button>
         <button className={`chip${cell.doorOpen ? ' on bad' : ''}`} onClick={() => cell.setDoor(!cell.doorOpen)}>Schutztür {cell.doorOpen ? 'открыта' : 'закрыта'}</button>
+        {c.battery !== 'ok' && <button className="chip bad" onClick={() => c.replaceBatteries()}>Заменить батареи</button>}
       </div>
     </div>
   )

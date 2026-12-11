@@ -43,6 +43,8 @@ export type Act =
   | { a: 'input'; io: 'DI' | 'RI' | 'UI'; n: number; on: boolean; say?: string }
   /** the whole program typed in (Вставить ответ for programming tasks), then selected */
   | { a: 'program'; prog: Program; say?: string }
+  /** new batteries in the robot (cabinet on) */
+  | { a: 'battery' }
   /** text in an open text entry */
   | { a: 'text'; text: string }
 

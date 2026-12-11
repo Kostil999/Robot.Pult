@@ -20,7 +20,7 @@ export const JOG_KEYS: JogKey[] = ['J1+', 'J1-', 'J2+', 'J2-', 'J3+', 'J3-', 'J4
 
 export type Screen =
   | 'HINTS' | 'SELECT' | 'EDIT' | 'DATA' | 'PR_DETAIL' | 'POSITION' | 'ALARM' | 'IO'
-  | 'FRAMES' | 'FRAME_DETAIL' | 'MASTER' | 'USER'
+  | 'FRAMES' | 'FRAME_DETAIL' | 'MASTER' | 'USER' | 'FILE'
 
 export interface Row {
   text: string
@@ -125,6 +125,8 @@ export class Pendant {
   clip: Instr[] = []
   /** EDCMD Undo: copies of the program before each change */
   private undoStack: Program[] = []
+  /** the USB stick UD1: in the pendant, with the backups made from the FILE screen */
+  usb: { what: string; time: number; programs: Record<string, Program>; R?: number[] }[] = []
   /** keys currently held (for jog keys and SHIFT) */
   private held = new Set<Key>()
 
@@ -268,6 +270,7 @@ export class Pendant {
       case 'IO': return 64
       case 'FRAMES': return this.frameType === 'TOOL' ? 10 : 9
       case 'MASTER': return 7
+      case 'FILE': return Math.max(1, this.usb.length)
       default: return 1
     }
   }
@@ -313,6 +316,7 @@ export class Pendant {
       case 'I/O': this.go('IO'); return
       case 'SETUP': this.go('FRAMES'); return
       case 'USER': this.go('USER'); return
+      case 'FILE': this.go('FILE'); return
       case 'SELECT': this.go('SELECT'); return
       case 'EDIT': this.openEdit(); return
       case 'DATA': this.go('DATA'); return
@@ -430,6 +434,7 @@ export class Pendant {
         ? [['[TYPE]', '[METHOD]', 'FRAME', 'MOVE_TO', 'RECORD'], ['DONE', '', '', '', '']]
         : [['[TYPE]', '[METHOD]', 'FRAME', '', 'DONE']]
       case 'MASTER': return [['[TYPE]', 'LOAD', 'RES_PCA', '', 'DONE']]
+      case 'FILE': return [['[TYPE]', '[DIR]', 'RESTORE', '[BACKUP]', '[UTIL]']]
       default: return [['', '', '', '', '']]
     }
   }
@@ -581,6 +586,31 @@ export class Pendant {
           if (!c.shift) { this.message = 'RECORD: держите SHIFT'; return }
           this.recordFramePoint(row)
         } else if (label === 'MOVE_TO') this.message = 'MOVE_TO в этом тренажёре нет: подведите робота клавишами'
+        return
+      }
+      case 'FILE': {
+        if (label === '[BACKUP]') {
+          this.popup = {
+            kind: 'TYPE', title: 'BACKUP to UD1:', items: ['1 TP programs', '2 All of above'], cursor: 1,
+            onPick: i => {
+              this.popup = null
+              this.confirm = { text: 'Backup to UD1:?', yes: () => {
+                this.usb.unshift({ what: i === 0 ? 'TP programs' : 'All of above', time: c.time, programs: JSON.parse(JSON.stringify(c.programs)), R: i === 1 ? [...c.R] : undefined })
+                this.cursor.FILE = 0
+                this.message = 'Backup completed'
+              } }
+            }
+          }
+        } else if (label === 'RESTORE') {
+          const b = this.usb[row]
+          if (!b) { this.message = 'На UD1: нет Backup'; return }
+          if (c.task.status !== 'ABORTED') { this.message = 'Сначала ABORT программы'; return }
+          this.confirm = { text: 'Restore programs from UD1:?', yes: () => {
+            for (const [k, p] of Object.entries(b.programs)) c.programs[k] = JSON.parse(JSON.stringify(p))
+            if (b.R) c.R = [...b.R]
+            this.message = `Восстановлено программ: ${Object.keys(b.programs).length}`
+          } }
+        } else if (label) this.message = `${label}: в этом тренажёре нет`
         return
       }
       case 'MASTER': {
@@ -1049,6 +1079,12 @@ export class Pendant {
       case 'MASTER': {
         const rows = ['1 FIXTURE POSITION MASTER', '2 ZERO POSITION MASTER', '3 QUICK MASTER', '4 QUICK MASTER FOR SINGLE AXIS', '5 SINGLE AXIS MASTER', '6 SET QUICK MASTER REF', '7 CALIBRATE'].map(text => ({ text }))
         return { title: 'SYSTEM Master/Cal', titleRight: c.mastered ? 'Mastered' : 'NOT MASTERED', rows: mark(rows) }
+      }
+      case 'FILE': {
+        const rows: Row[] = this.usb.length
+          ? this.usb.map((b, i) => ({ text: `${String(i + 1).padStart(2)} BACKUP ${b.what.padEnd(14)} ${Object.keys(b.programs).length} TP` }))
+          : [{ text: 'UD1: пусто. F4 [BACKUP]', dim: true }]
+        return { title: 'FILE  UD1: USB', titleRight: `${this.usb.length} backup`, rows: this.usb.length ? mark(rows) : rows }
       }
       case 'USER':
         return { title: 'USER', titleRight: '', rows: c.userMessages.slice(0, 12).map(text => ({ text })) }

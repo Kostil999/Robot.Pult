@@ -52,3 +52,29 @@ it('w2-l5 starts with the flange on the table', async () => {
   expect(x.c.alarms.map(a => a.code)).toContain('SRVO-050')
   expect(x.cell.lastHit).toBe('Tisch')
 })
+it('w9-l3 starts after a collision in the program', async () => {
+  const { world9 } = await import('./world9')
+  const l = world9.lessons.find(x => x.id === 'w9-l3')!
+  const x = makeCtx(l.cell)
+  beginStep(x, l.setup)
+  expect(x.c.alarms.map(a => a.code)).toContain('SRVO-050')
+  expect(x.cell.lastHit).toBe('Tisch')
+  expect(x.c.task.status).toBe('PAUSED')
+})
+it('w9-c2 starts with SRVO-037 and a Karton in the Greifer', async () => {
+  const { world9 } = await import('./world9')
+  const c = world9.challenges.find(x => x.id === 'w9-c2')!
+  const x = makeCtx(c.cell)
+  beginStep(x, c.setup)
+  expect(x.c.alarms.map(a => a.code)).toContain('SRVO-037')
+  expect(x.cell.dev.st.held).not.toBeNull()
+})
+it('w9-l2 starts after Not-Halt in AUTO', async () => {
+  const { world9 } = await import('./world9')
+  const l = world9.lessons.find(x => x.id === 'w9-l2')!
+  const x = makeCtx(l.cell)
+  beginStep(x, l.setup)
+  expect(x.c.mode).toBe('AUTO')
+  expect(x.c.task.status).toBe('PAUSED')
+  expect(x.c.fault).toBe(true)
+})
