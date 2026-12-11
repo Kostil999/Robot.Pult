@@ -369,3 +369,28 @@ button.led.in:active { transform: scale(.92); }
 .seg-b { min-height: 40px; padding: 8px 14px; background: var(--plate); color: var(--ink, #d6dde4); border: 1px solid var(--edge); clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 8px, 100% 100%, 0 100%); font: inherit; cursor: pointer; }
 .seg-b.on { background: var(--fanuc); color: #15181c; border-color: var(--fanuc); font-weight: 600; }
 .row-btns { display: flex; gap: 8px; flex-wrap: wrap; margin: 10px 0; }
+.answer li, .hint { white-space: pre-wrap; }
+
+/* ---------- each world has its own surface ---------- */
+.shell[class*="theme-"] { background-repeat: repeat; min-height: 100dvh; }
+.shell[class*="theme-"] .topbar { border-image: var(--stripe, linear-gradient(90deg, var(--accent), var(--accent))) 1; border-bottom: 3px solid; }
+/* 1 the pendant: hazard stripe, plain steel */
+.shell.theme-pult { --stripe: repeating-linear-gradient(-45deg, #ffc20e 0 10px, #111 10px 20px); }
+/* 2 jog: sweep arcs of the reach */
+.shell.theme-jog { background-image: repeating-radial-gradient(circle at 0 100%, transparent 0 46px, rgba(76, 195, 255, .05) 46px 47px); }
+/* 3 frames: X Y Z axes as a dotted grid */
+.shell.theme-frames { background-image: radial-gradient(rgba(183, 140, 255, .14) 1px, transparent 1.4px); background-size: 22px 22px; --stripe: linear-gradient(90deg, #ff5b5b 0 33%, #3ddc84 33% 66%, #4c8dff 66%); }
+/* 4 first program: terminal lines */
+.shell.theme-prog { background-image: repeating-linear-gradient(0deg, rgba(61, 220, 132, .035) 0 1px, transparent 1px 4px); }
+/* 5 Greifer: orange hatch */
+.shell.theme-greifer { background-image: repeating-linear-gradient(135deg, rgba(255, 159, 26, .04) 0 2px, transparent 2px 18px); }
+/* 6 logic: circuit nodes */
+.shell.theme-logik { background-image: radial-gradient(circle, rgba(79, 216, 200, .16) 2px, transparent 2.5px), linear-gradient(rgba(79, 216, 200, .05) 1px, transparent 1px); background-size: 40px 40px, 40px 20px; }
+/* 7 Palette: planks of wood */
+.shell.theme-palette { background-image: repeating-linear-gradient(0deg, rgba(224, 169, 109, .05) 0 22px, transparent 22px 30px); --stripe: repeating-linear-gradient(90deg, #e0a96d 0 40px, #6b4f2a 40px 46px); }
+/* 8 SPS: ladder diagram rails */
+.shell.theme-sps { background-image: linear-gradient(90deg, rgba(139, 224, 78, .07) 2px, transparent 2px), linear-gradient(rgba(139, 224, 78, .04) 1px, transparent 1px); background-size: 120px 100%, 120px 36px; }
+/* 9 Störungen: red warning */
+.shell.theme-stoerung { background-image: repeating-linear-gradient(-45deg, rgba(255, 59, 48, .045) 0 14px, transparent 14px 28px); --stripe: repeating-linear-gradient(-45deg, #ff3b30 0 10px, #1a0d0c 10px 20px); }
+/* 10 LINEx: blueprint paper */
+.shell.theme-linex { background-image: linear-gradient(rgba(243, 239, 228, .05) 1px, transparent 1px), linear-gradient(90deg, rgba(243, 239, 228, .05) 1px, transparent 1px); background-size: 12px 12px; }

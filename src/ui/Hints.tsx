@@ -30,7 +30,7 @@ export function Hints({ hint, solution, onHint, onAnswer, onPlay, challenge }: {
         {shown >= ladder.length && !answer && solution?.length ? (
           <button className="btn ghost" onClick={() => { setAnswer(true); onAnswer?.() }}>Показать ответ{challenge ? ' (1 звезда)' : ''}</button>
         ) : null}
-        {answer && onPlay && <button className="btn ghost" onClick={onPlay}>Сделать за меня</button>}
+        {answer && onPlay && <button className="btn ghost" onClick={onPlay}>Вставить ответ</button>}
       </div>
     </div>
   )
